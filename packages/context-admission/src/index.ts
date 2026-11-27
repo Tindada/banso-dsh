@@ -1,29 +1,35 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
-import { foldExpiredSteps } from './fold.js'
-import type { ContextAdmissionStrategy } from './types.js'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-projection'
+import { findActiveManagedStep, foldExpiredCandidates } from './fold.js'
+import { DEFAULT_MANAGED_TOOLS, createAdmissionProjection } from './projection.js'
+import type { ContextAdmissionStrategy, StepCandidate } from './types.js'
 
-export { DEFAULT_MANAGED_TOOLS, defaultFallbackText, foldExpiredSteps } from './fold.js'
-export { scanStepSegments } from './scan.js'
+export { DEFAULT_MANAGED_TOOLS }
 export type {
   ContextAdmissionMessageSource,
   ContextAdmissionStrategy,
-  FoldContextInput,
-  StepSegment,
-  ToolExchange,
+  ManagedToolResult,
+  StepCandidate,
 } from './types.js'
 
 /**
- * Attach step-level context admission folding to `agent/pre-step` on the given
- * Cordis context scope. Disposing the returned callback or the context removes
- * the listener.
+ * Register the step-admission SessionProjection and attach folding to `agent/pre-step`.
+ * Lifecycle cleanup is owned by the calling Cordis context fiber.
+ * @returns reader returning the latest unfolded managed step for a session.
  */
-export function registerContextAdmission(
+export async function registerContextAdmission(
   ctx: Context,
   strategy: ContextAdmissionStrategy,
-): () => void {
-  return ctx.on('agent/pre-step', async ({ agent, turn, step }, next) => {
-    foldExpiredSteps(agent.session, { turn, step }, strategy)
+): Promise<(session: Session) => StepCandidate | undefined> {
+  const projection = await ctx.sessionProjections.register(createAdmissionProjection(strategy))
+
+  ctx.on('agent/pre-step', async ({ agent, turn, step }, next) => {
+    const { candidates } = projection.stateOf(agent.session)
+    foldExpiredCandidates(agent.session, candidates, { turn, step }, strategy.id)
     return next()
   })
+
+  return session => findActiveManagedStep(projection.stateOf(session).candidates)
 }

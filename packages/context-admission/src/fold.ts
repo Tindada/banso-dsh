@@ -1,92 +1,59 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
-import { scanStepSegments } from './scan.js'
-import type { ContextAdmissionStrategy, StepSegment, ToolExchange } from './types.js'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type { StepCandidate } from './types.js'
 
-export const DEFAULT_MANAGED_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_read'])
-
-function isManagedTool(strategy: ContextAdmissionStrategy, toolName: string): boolean {
-  return strategy.isManagedTool ? strategy.isManagedTool(toolName) : DEFAULT_MANAGED_TOOLS.has(toolName)
-}
-
-function hasManagedTool(segment: StepSegment, strategy: ContextAdmissionStrategy): boolean {
-  return segment.toolExchanges.some(exchange => isManagedTool(strategy, exchange.name))
-}
-
-/** Default notice inserted when an expired managed step received no successful admission call. */
-export function defaultFallbackText(
-  batch: StepSegment,
-  admissionCalls: readonly ToolExchange[],
-): string {
-  if (admissionCalls.length === 0) {
-    return `[Turn ${batch.turn}, Step ${batch.step} research tool results were not admitted and have been cleared from the active window.]`
+/** Return the latest unfolded candidate containing at least one managed tool result. */
+export function findActiveManagedStep(candidates: readonly StepCandidate[]): StepCandidate | undefined {
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const candidate = candidates[i]!
+    if (candidate.managedResults.length > 0) return candidate
   }
-  return `[Turn ${batch.turn}, Step ${batch.step} research tool results could not be admitted because the admission tool call failed, and have been cleared from the active window.]`
+  return undefined
+}
+
+function defaultFallbackText(candidate: StepCandidate): string {
+  if (candidate.admissionStatus === 'failed') {
+    return `[Turn ${candidate.turn}, Step ${candidate.step} research tool results could not be admitted because the admission tool call failed, and have been cleared from the active window.]`
+  }
+  return `[Turn ${candidate.turn}, Step ${candidate.step} research tool results were not admitted and have been cleared from the active window.]`
 }
 
 /**
- * Fold every expired managed step on the current session surface into an
- * append-only `user/message` via `surfaceOp: replace`.
+ * Fold every expired managed candidate into an append-only `user/message` via `surfaceOp: replace`.
  *
- * A managed step is expired once we are entering a later turn (`seg.turn < turn`)
- * or at least two steps ahead in the same turn (`seg.step <= step - 2`), leaving
- * the immediately preceding step (`step - 1`) intact as the active window.
+ * A managed step expires when entering a later turn (`turn < curTurn`) or at least two steps ahead
+ * in the same turn (`step <= curStep - 2`), leaving `step - 1` intact as the 1-step active window.
  */
-export function foldExpiredSteps(
+export function foldExpiredCandidates(
   session: Session,
+  candidates: readonly StepCandidate[],
   position: { readonly turn: number; readonly step: number },
-  strategy: ContextAdmissionStrategy,
-): SessionSeq[] {
-  const segments = scanStepSegments(session)
-  const replaced: SessionSeq[] = []
+  strategyId: string,
+): void {
+  for (const candidate of candidates) {
+    if (candidate.managedResults.length === 0) continue
+    if (candidate.turn >= position.turn && candidate.step > position.step - 2) continue
 
-  for (const segment of segments) {
-    if (!hasManagedTool(segment, strategy)) continue
-    const isExpired = segment.turn < position.turn || segment.step <= position.step - 2
-    if (!isExpired) continue
-
-    const nextSegment = segments.find(
-      candidate => candidate.turn === segment.turn && candidate.step === segment.step + 1,
-    )
-    const admissionCalls = nextSegment === undefined
-      ? []
-      : nextSegment.toolExchanges.filter(exchange => strategy.isAdmissionTool(exchange.name))
-
-    const rendered = strategy.renderFoldedContext({
-      session,
-      batch: segment,
-      admissionCalls,
-    })
-
-    const hasSuccessfulAdmission = admissionCalls.some(call => !call.isError)
-    let text: string | null
-    if (rendered === undefined) {
-      text = hasSuccessfulAdmission ? null : defaultFallbackText(segment, admissionCalls)
-    } else if (rendered === null || rendered.length === 0) {
-      text = null
-    } else {
-      text = rendered
-    }
+    const text = candidate.admissionStatus === 'admitted'
+      ? (candidate.foldedTexts.length > 0 ? candidate.foldedTexts.join('\n') : null)
+      : defaultFallbackText(candidate)
 
     const message = createUserMessage({
       content: text === null ? [] : [{ type: 'text', text }],
       source: {
         kind: 'banso-context-admission',
-        strategyId: strategy.id,
-        admissionCallSeqs: admissionCalls.map(call => call.callSeq),
+        strategyId,
+        admissionCallSeqs: [...candidate.admissionCallSeqs],
       },
     })
 
-    const event = session.append('user/message', message, {
-      surfaceOp: {
-        op: 'replace',
-        startSeq: segment.assistantSeq,
-        endSeq: segment.endSeq,
-      },
-      sourceEventSeqs: [...segment.surfaceSeqs],
+    const startSeq = candidate.surfaceSeqs[0]
+    const endSeq = candidate.surfaceSeqs.at(-1)
+    if (startSeq === undefined || endSeq === undefined) continue
+
+    session.append('user/message', message, {
+      surfaceOp: { op: 'replace', startSeq, endSeq },
+      sourceEventSeqs: [...candidate.surfaceSeqs],
     })
-    replaced.push(event.seq)
   }
-
-  return replaced
 }

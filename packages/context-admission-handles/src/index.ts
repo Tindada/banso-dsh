@@ -9,19 +9,14 @@ import z from '@deepseek-ai/schemastery'
 import {
   DEFAULT_MANAGED_TOOLS,
   registerContextAdmission,
-  scanStepSegments,
 } from 'banso-dsh-context-admission'
-import type { ContextAdmissionStrategy, StepSegment } from 'banso-dsh-context-admission'
-import type { Session } from '@deepseek-ai/dsh-session'
-import type { MaterialsState } from 'banso-dsh-materials'
-import { collectSegmentHandles, renderAdmittedBatch } from './extract.js'
-
-export { collectSegmentHandles, renderAdmittedBatch } from './extract.js'
+import { materialsProjection } from 'banso-dsh-materials'
+import { admitStepHandles } from './extract.js'
 
 export const name = 'banso-context-admission-handles'
 export const inject = ['tools', 'systemPrompt', 'sessionProjections']
 
-export const ADMIT_MATERIALS_TOOL_NAME = 'admit_materials'
+const ADMIT_MATERIALS_TOOL_NAME = 'admit_materials'
 
 export interface Config {
   maxDirectChars: number
@@ -77,6 +72,7 @@ const admitOutputSchema = {
   properties: {
     admitted: { type: 'array', items: { type: 'string' }, required: true },
     ignored: { type: 'array', items: { type: 'string' }, required: true },
+    foldedText: { type: 'string' },
   },
 } as const satisfies ValueSchemaSpec
 
@@ -92,43 +88,13 @@ function normalizeHandles(handles: readonly string[]): string[] {
   return result
 }
 
-function parseAdmitArguments(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return []
-    const handles = (parsed as Record<string, unknown>)['handles']
-    if (!Array.isArray(handles)) return []
-    return normalizeHandles(handles.filter((item): item is string => typeof item === 'string'))
-  } catch (_invalidJson) {
-    return []
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isMaterialsState(value: unknown): value is MaterialsState {
-  return isRecord(value) && isRecord(value['items']) && isRecord(value['urlIndex'])
-}
-
-function readMaterialsState(ctx: Context, session: Session): MaterialsState | undefined {
-  const raw: unknown = ctx.sessionProjections.stateOf(session, 'bansoMaterials')
-  return isMaterialsState(raw) ? raw : undefined
-}
-
-function findLatestActiveManagedSegment(segments: readonly StepSegment[]): StepSegment | undefined {
-  for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i]!
-    if (seg.toolExchanges.some(ex => DEFAULT_MANAGED_TOOLS.has(ex.name))) {
-      return seg
-    }
-  }
-  return undefined
-}
-
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const maxDirectChars = config.maxDirectChars
+  const materialsHandle = await ctx.sessionProjections.register(materialsProjection)
+  const getActiveStep = await registerContextAdmission(ctx, {
+    id: 'handle-selection',
+    isAdmissionTool: toolName => toolName === ADMIT_MATERIALS_TOOL_NAME,
+  })
 
   ctx.tools.register(defineTool({
     name: ADMIT_MATERIALS_TOOL_NAME,
@@ -148,19 +114,11 @@ export function apply(ctx: Context, config: Config): void {
         return { admitted: [], ignored: requested }
       }
       const session = exec.agent.session
-      const materials = readMaterialsState(ctx, session)
-      const active = findLatestActiveManagedSegment(scanStepSegments(session))
-      const available = active === undefined
-        ? new Set<string>()
-        : collectSegmentHandles(active, materials)
-
-      const admitted: string[] = []
-      const ignored: string[] = []
-      for (const handle of requested) {
-        if (available.has(handle)) admitted.push(handle)
-        else ignored.push(handle)
+      const active = getActiveStep(session)
+      if (active === undefined) {
+        return { admitted: [], ignored: requested }
       }
-      return { admitted, ignored }
+      return admitStepHandles(active, requested, materialsHandle.stateOf(session), maxDirectChars)
     },
     output: {
       schema: admitOutputSchema,
@@ -176,6 +134,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         return [{ type: 'text', text: parts.join(' ') }]
       },
+      presentationMeta: (_args, value) => value,
     },
   }))
 
@@ -197,27 +156,4 @@ export function apply(ctx: Context, config: Config): void {
       ...(decision.additionalContexts !== undefined ? { additionalContexts: decision.additionalContexts } : {}),
     }
   }, { prepend: true })
-
-  const strategy: ContextAdmissionStrategy = {
-    id: 'handle-selection',
-    isAdmissionTool: toolName => toolName === ADMIT_MATERIALS_TOOL_NAME,
-    renderFoldedContext({ session, batch, admissionCalls }) {
-      const okCalls = admissionCalls.filter(call => !call.isError)
-      if (okCalls.length === 0) return undefined
-
-      const requested = normalizeHandles(
-        okCalls.flatMap(call => parseAdmitArguments(call.call.data.arguments)),
-      )
-      if (requested.length === 0) return null
-
-      const materials = readMaterialsState(ctx, session)
-      const selected = new Set(requested)
-      const rendered = renderAdmittedBatch(batch, selected, materials, maxDirectChars)
-      if (rendered !== undefined) return rendered
-
-      return `[Turn ${batch.turn}, Step ${batch.step} admission matched no valid handles (ignored: ${requested.join(', ')}); active window cleared.]`
-    },
-  }
-
-  registerContextAdmission(ctx, strategy)
 }

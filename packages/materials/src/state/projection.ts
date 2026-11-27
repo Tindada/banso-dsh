@@ -19,7 +19,7 @@ const sourceSchema = z.object({
   publishedAt: z.string().optional(),
 })
 
-const searchMetaSchema = z.object({
+export const searchMetaSchema = z.object({
   sources: z.array(sourceSchema),
   truncated: z.boolean(),
   answer: z.string().optional(),
@@ -33,7 +33,7 @@ const fetchMetaSchema = z.object({
   error: z.string().optional(),
 })
 
-const readMetaSchema = fetchMetaSchema.extend({
+export const readMetaSchema = fetchMetaSchema.extend({
   mode: z.enum(['direct', 'extract']),
   focus: z.string().optional(),
   evidence: z.string().optional(),

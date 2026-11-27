@@ -16,12 +16,7 @@ import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as ToolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
-import {
-  defaultFallbackText,
-  foldExpiredSteps,
-  registerContextAdmission,
-  scanStepSegments,
-} from '../lib/index.js'
+import { registerContextAdmission } from '../lib/index.js'
 
 const textOf = message => message.content
   .filter(block => block.type === 'text')
@@ -84,33 +79,9 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-function createMockStrategy(options = {}) {
-  const seen = []
-  const strategy = {
-    id: options.id ?? 'mock-strategy',
-    ...(options.isManagedTool ? { isManagedTool: options.isManagedTool } : {}),
-    isAdmissionTool: name => name === 'mock_admit',
-    renderFoldedContext(input) {
-      seen.push({
-        turn: input.batch.turn,
-        step: input.batch.step,
-        toolNames: input.batch.toolExchanges.map(e => e.name),
-        admissionCalls: input.admissionCalls.map(c => ({
-          name: c.name,
-          isError: c.isError,
-          arguments: c.call.data.arguments,
-        })),
-      })
-      if (options.render) return options.render(input)
-      const ok = input.admissionCalls.filter(call => !call.isError)
-      if (ok.length === 0) return undefined
-      const notes = ok
-        .map(call => JSON.parse(call.call.data.arguments).note)
-        .filter(note => typeof note === 'string' && note.length > 0)
-      return notes.length === 0 ? null : notes.join('\n')
-    },
-  }
-  return { strategy, seen }
+const mockStrategy = {
+  id: 'mock-strategy',
+  isAdmissionTool: name => name === 'mock_admit',
 }
 
 function registerMockTools(ctx, toolImpls = {}) {
@@ -121,6 +92,7 @@ function registerMockTools(ctx, toolImpls = {}) {
       properties: { text: { type: 'string', required: true } },
     },
     render: (_args, value) => [{ type: 'text', text: value.text }],
+    presentationMeta: (_args, value) => value,
   }
 
   ctx.tools.register(defineTool({
@@ -143,19 +115,35 @@ function registerMockTools(ctx, toolImpls = {}) {
     },
     output: textOutput,
   }))
+  const admitOutput = {
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        text: { type: 'string', required: true },
+        foldedText: { type: 'string' },
+      },
+    },
+    render: (_args, value) => [{ type: 'text', text: value.text }],
+    presentationMeta: (_args, value) => value,
+  }
+
   ctx.tools.register(defineTool({
     name: 'mock_admit',
     description: 'Mock admission tool',
     parameters: { note: { type: 'string' }, fail: { type: 'boolean' } },
     async execute(input) {
       if (input.fail === true) throw new Error('Invalid admission payload')
-      return { text: 'Admitted.' }
+      return {
+        text: 'Admitted.',
+        ...(typeof input.note === 'string' ? { foldedText: input.note } : {}),
+      }
     },
-    output: textOutput,
+    output: admitOutput,
   }))
 }
 
-async function setupHarness(t, { steps, strategy, root, toolImpls = {} }) {
+async function setupHarness(t, { steps, root, toolImpls = {} }) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const errors = []
@@ -171,17 +159,15 @@ async function setupHarness(t, { steps, strategy, root, toolImpls = {} }) {
 
   registerMockTools(ctx, toolImpls)
 
-  const disposeAdmission = strategy ? registerContextAdmission(ctx, strategy) : () => {}
+  const getActiveStep = await registerContextAdmission(ctx, mockStrategy)
   const adapter = new ScriptedAdapter(steps)
   ctx.llm.registerAdapter(['mock'], adapter)
 
-  return { ctx, adapter, errors, disposeAdmission }
+  return { ctx, adapter, errors, getActiveStep }
 }
 
 test('slides 1-step active window and keeps fixed context prefix strictly append-only', async t => {
-  const { strategy, seen } = createMockStrategy()
   const h = await setupHarness(t, {
-    strategy,
     steps: [
       { reasoning: 'THINK_1', calls: [{ id: 'c1', name: 'web_search', args: { q: 'topic-1' } }] },
       {
@@ -233,16 +219,16 @@ test('slides 1-step active window and keeps fixed context prefix strictly append
   assert.equal(admittedMsgs4[0].source.admissionCallSeqs.length, 1)
   assert.equal(admittedMsgs4[1].source.admissionCallSeqs.length, 1)
 
-  // Verify strategy received exact batches.
-  assert.equal(seen.length, 2)
-  assert.deepEqual(seen[0].toolNames, ['web_search'])
-  assert.deepEqual(seen[1].toolNames, ['mock_admit', 'web_read'])
+  // Reader exposes latest active managed step.
+  const active = h.getActiveStep(agent.session)
+  assert.ok(active)
+  assert.equal(active.turn, 1)
+  assert.equal(active.step, 3)
+  assert.deepEqual(active.managedResults.map(r => r.name), ['web_search'])
 })
 
 test('explicit empty admission writes empty user/message with admission provenance', async t => {
-  const { strategy } = createMockStrategy()
   const h = await setupHarness(t, {
-    strategy,
     steps: [
       { calls: [{ id: 'c1', name: 'web_search', args: { q: 'noise' } }] },
       {
@@ -268,9 +254,7 @@ test('explicit empty admission writes empty user/message with admission provenan
 })
 
 test('missed admission and failed admission tool call both trigger default fallback notices', async t => {
-  const { strategy, seen } = createMockStrategy()
   const h = await setupHarness(t, {
-    strategy,
     steps: [
       { calls: [{ id: 'c1', name: 'web_search', args: { q: 's1' } }] },
       // Step 2 forgets to call mock_admit -> fallback notice for Step 1.
@@ -291,10 +275,6 @@ test('missed admission and failed admission tool call both trigger default fallb
   await agent.whenIdle()
 
   assert.deepEqual(h.errors, [])
-  assert.equal(seen.length, 2)
-  assert.deepEqual(seen[0].admissionCalls, [])
-  assert.equal(seen[1].admissionCalls.length, 1)
-  assert.equal(seen[1].admissionCalls[0].isError, true)
 
   const req4 = h.adapter.requests[3].messages
   const replacements = req4.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
@@ -306,9 +286,7 @@ test('missed admission and failed admission tool call both trigger default fallb
 })
 
 test('errored research step still enters normal admission flow without special-casing', async t => {
-  const { strategy } = createMockStrategy()
   const h = await setupHarness(t, {
-    strategy,
     toolImpls: {
       web_read: async () => { throw new Error('HTTP 403 Forbidden') },
     },
@@ -336,9 +314,7 @@ test('errored research step still enters normal admission flow without special-c
 })
 
 test('multi-turn folds trailing research step on next turn pre-step while preserving final answer', async t => {
-  const { strategy } = createMockStrategy()
   const h = await setupHarness(t, {
-    strategy,
     steps: [
       // Turn 1: Step 1 search -> Step 2 direct final answer (no admission step).
       { calls: [{ id: 'c1', name: 'web_search', args: { q: 't1' } }] },
@@ -352,8 +328,11 @@ test('multi-turn folds trailing research step on next turn pre-step while preser
   agent.followup(userText('First question'))
   await agent.whenIdle()
 
-  // Single turn finished: no extra folding happened after Turn 1 Step 2.
-  assert.equal(scanStepSegments(agent.session).length, 2)
+  // Single turn finished: no folding happened before Turn 2 starts.
+  assert.equal(
+    agent.session.deriveMessages().some(m => m.role === 'user' && m.source.kind === 'banso-context-admission'),
+    false,
+  )
 
   agent.followup(userText('Follow-up question'))
   await agent.whenIdle()
@@ -366,15 +345,13 @@ test('multi-turn folds trailing research step on next turn pre-step while preser
   assert.ok(reqTurn2.some(m => m.role === 'user' && textOf(m) === 'Follow-up question'))
 })
 
-test('JSONL persistence reload is idempotent and disposer stops folding', async t => {
+test('JSONL persistence reload preserves folded state without double-folding', async t => {
   const root = await mkdtemp(join(tmpdir(), 'banso-admission-'))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const sessionId = SessionId('persist-1')
-  const { strategy: s1 } = createMockStrategy()
   const h1 = await setupHarness(t, {
     root,
-    strategy: s1,
     steps: [
       { calls: [{ id: 'c1', name: 'web_search', args: { q: 'p1' } }] },
       {
@@ -392,27 +369,20 @@ test('JSONL persistence reload is idempotent and disposer stops folding', async 
   await h1.ctx.fiber.dispose()
 
   // Reload session from JSONL in a fresh Context.
-  const { strategy: s2 } = createMockStrategy()
   const h2 = await setupHarness(t, {
     root,
-    strategy: s2,
     steps: [{ text: 'T2_DONE' }],
   })
   const { agent: agent2 } = await h2.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock-m' } })
-  // Re-running foldExpiredSteps at Turn 1 Step 3 is idempotent (Step 1 already folded).
-  assert.deepEqual(foldExpiredSteps(agent2.session, { turn: 1, step: 3 }, s2), [])
 
-  // Turn 2 folds Turn 1 Step 2 cleanly while keeping PERSISTED_NOTE and T1_DONE.
+  // Turn 2 folds Turn 1 Step 2 cleanly without re-folding Step 1 (keeps single PERSISTED_NOTE and T1_DONE).
   agent2.followup(userText('Continue'))
   await agent2.whenIdle()
   assert.deepEqual(h2.errors, [])
   const req = h2.adapter.requests[0].messages
-  assert.ok(req.some(m => m.role === 'user' && m.source.kind === 'banso-context-admission' && textOf(m) === 'PERSISTED_NOTE'))
+  const persistedNotes = req.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission' && textOf(m) === 'PERSISTED_NOTE')
+  assert.equal(persistedNotes.length, 1)
   assert.ok(req.some(m => m.role === 'assistant' && textOf(m) === 'T1_DONE'))
-
-  // Disposing admission stops subsequent folding.
-  h2.disposeAdmission()
-  assert.equal(defaultFallbackText({ turn: 1, step: 1, assistantSeq: 0, endSeq: 0, surfaceSeqs: [], toolExchanges: [] }, []).includes('not admitted'), true)
 })
 
 test('DeepSeekAdapter wire serialization passes and preserves monotonic user prefix', async t => {
@@ -500,8 +470,7 @@ test('DeepSeekAdapter wire serialization passes and preserves monotonic user pre
   await ctx.plugin(Loop, { agents: [] })
   registerMockTools(ctx)
 
-  const { strategy } = createMockStrategy()
-  registerContextAdmission(ctx, strategy)
+  await registerContextAdmission(ctx, mockStrategy)
 
   const connection = resolveAdapterOptions({
     baseURL: `http://127.0.0.1:${port}`,

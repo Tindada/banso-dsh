@@ -294,6 +294,10 @@ importers:
         version: 0.2.2-rc.5(ba8ad73bb7623f42a353e55cbebc081d)
 
   packages/context-admission:
+    dependencies:
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ^4.1.0
