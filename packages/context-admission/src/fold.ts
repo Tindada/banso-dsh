@@ -11,11 +11,9 @@ export function findActiveManagedStep(candidates: readonly StepCandidate[]): Ste
   return undefined
 }
 
-function defaultFallbackText(candidate: StepCandidate): string {
-  if (candidate.admissionStatus === 'failed') {
-    return `[Turn ${candidate.turn}, Step ${candidate.step} research tool results could not be admitted because the admission tool call failed, and have been cleared from the active window.]`
-  }
-  return `[Turn ${candidate.turn}, Step ${candidate.step} research tool results were not admitted and have been cleared from the active window.]`
+/** Format the unified notice placed when a managed step expires without retained materials. */
+export function formatUnadmittedFallback(turn: number, step: number): string {
+  return `[Turn ${turn}, Step ${step}: no materials from this step were retained; temporary results have been cleared.]`
 }
 
 /**
@@ -34,9 +32,9 @@ export function foldExpiredCandidates(
     if (candidate.managedResults.length === 0) continue
     if (candidate.turn >= position.turn && candidate.step > position.step - 2) continue
 
-    const text = candidate.admissionStatus === 'admitted'
+    const text = candidate.admitted
       ? (candidate.foldedTexts.length > 0 ? candidate.foldedTexts.join('\n') : null)
-      : defaultFallbackText(candidate)
+      : formatUnadmittedFallback(candidate.turn, candidate.step)
 
     const message = createUserMessage({
       content: text === null ? [] : [{ type: 'text', text }],

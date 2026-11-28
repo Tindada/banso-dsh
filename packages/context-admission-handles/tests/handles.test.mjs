@@ -11,6 +11,7 @@ import Tools from '@deepseek-ai/dsh-tools'
 import * as ToolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
 import * as WebTools from '@deepseek-ai/dsh-tool-web'
 import Web from '@deepseek-ai/dsh-web'
+import { formatUnadmittedFallback } from 'banso-dsh-context-admission'
 import * as Materials from 'banso-dsh-materials'
 import * as HandleAdmission from '../lib/index.js'
 
@@ -242,7 +243,7 @@ test('tolerantly ignores unknown handles, supports empty [], and preserves budge
   assert.equal(admitted4.length, 2)
   assert.match(textOf(admitted4[0]), /Material: S2/)
   assert.doesNotMatch(textOf(admitted4[0]), /Material: S1/)
-  assert.match(textOf(admitted4[1]), /matched no valid handles \(ignored: S99\)/)
+  assert.equal(textOf(admitted4[1]), formatUnadmittedFallback(1, 2))
 })
 
 test('explicit empty handles [] folds to empty user/message', async t => {

@@ -25,7 +25,7 @@ const stepCandidateSchema: z.ZodType<StepCandidate> = z.object({
   step: z.number().int(),
   surfaceSeqs: z.array(sessionSeqSchema),
   managedResults: z.array(managedToolResultSchema),
-  admissionStatus: z.enum(['none', 'admitted', 'failed']),
+  admitted: z.boolean(),
   admissionCallSeqs: z.array(sessionSeqSchema),
   foldedTexts: z.array(z.string()),
 })
@@ -59,7 +59,7 @@ export function createAdmissionProjection(
   return {
     key: `bansoContextAdmission:${strategy.id}`,
     stateSchema,
-    stateVersion: 1,
+    stateVersion: 2,
     init: () => ({ pendingCallNames: {}, candidates: [] }),
     apply(state, event: SessionEvent) {
       if ('surfaceOp' in event && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
@@ -81,7 +81,7 @@ export function createAdmissionProjection(
           step: event.data.step,
           surfaceSeqs: [event.seq],
           managedResults: [],
-          admissionStatus: 'none',
+          admitted: false,
           admissionCallSeqs: [],
           foldedTexts: [],
         }
@@ -134,7 +134,7 @@ export function createAdmissionProjection(
             const extracted = isError ? undefined : extractFoldedText(event.data.meta)
             nextCandidates[prevIdx] = {
               ...prev,
-              admissionStatus: !isError ? 'admitted' : prev.admissionStatus === 'admitted' ? 'admitted' : 'failed',
+              admitted: prev.admitted || !isError,
               admissionCallSeqs: callSeq !== undefined ? [...prev.admissionCallSeqs, callSeq] : prev.admissionCallSeqs,
               foldedTexts: extracted !== undefined ? [...prev.foldedTexts, extracted] : prev.foldedTexts,
             }

@@ -16,7 +16,7 @@ import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as ToolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
-import { registerContextAdmission } from '../lib/index.js'
+import { formatUnadmittedFallback, registerContextAdmission } from '../lib/index.js'
 
 const textOf = message => message.content
   .filter(block => block.type === 'text')
@@ -279,9 +279,9 @@ test('missed admission and failed admission tool call both trigger default fallb
   const req4 = h.adapter.requests[3].messages
   const replacements = req4.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.equal(replacements.length, 2)
-  assert.match(textOf(replacements[0]), /Turn 1, Step 1.*not admitted/)
+  assert.equal(textOf(replacements[0]), formatUnadmittedFallback(1, 1))
   assert.deepEqual(replacements[0].source.admissionCallSeqs, [])
-  assert.match(textOf(replacements[1]), /Turn 1, Step 2.*admission tool call failed/)
+  assert.equal(textOf(replacements[1]), formatUnadmittedFallback(1, 2))
   assert.equal(replacements[1].source.admissionCallSeqs.length, 1)
 })
 

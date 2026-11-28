@@ -2,11 +2,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
-import { findActiveManagedStep, foldExpiredCandidates } from './fold.js'
+import { findActiveManagedStep, foldExpiredCandidates, formatUnadmittedFallback } from './fold.js'
 import { DEFAULT_MANAGED_TOOLS, createAdmissionProjection } from './projection.js'
 import type { ContextAdmissionStrategy, StepCandidate } from './types.js'
 
-export { DEFAULT_MANAGED_TOOLS }
+export { DEFAULT_MANAGED_TOOLS, formatUnadmittedFallback }
 export type {
   ContextAdmissionMessageSource,
   ContextAdmissionStrategy,

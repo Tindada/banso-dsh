@@ -25,7 +25,7 @@ export interface StepCandidate {
   readonly step: number
   readonly surfaceSeqs: readonly SessionSeq[]
   readonly managedResults: readonly ManagedToolResult[]
-  readonly admissionStatus: 'none' | 'admitted' | 'failed'
+  readonly admitted: boolean
   readonly admissionCallSeqs: readonly SessionSeq[]
   readonly foldedTexts: readonly string[]
 }
