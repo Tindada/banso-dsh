@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-web'
+import { normalizeCacheUrl } from '../state/projection.js'
 import type { MaterialsState } from '../types.js'
 import { fetchMetaFromValue, formatFetchOutput } from '@deepseek-ai/dsh-tool-web'
 import type { WebFetchMeta } from '@deepseek-ai/dsh-tool-web'
@@ -39,16 +40,15 @@ function formatFetchError(error: unknown): string {
 
 /** Acquire page data without mutating the projection; tool results commit the facts. */
 export async function getPage(
-  ctx: Context, session: Session, target: string, signal: AbortSignal,
+  ctx: Context, session: Session, url: string, signal: AbortSignal,
   projection: ProjectionHandle<MaterialsState>,
 ): Promise<PageResult> {
   signal.throwIfAborted()
+  if (!/^https?:\/\//.test(url) || !URL.canParse(url)) throw new Error(`Invalid read url: ${url}`)
   const state = projection.stateOf(session)
-  const handle = /^S[1-9]\d*$/.test(target)
-  const item = handle ? state.items[target] : state.items[state.urlIndex[target] ?? '']
-  if (handle && item === undefined) throw new Error(`Unknown material handle: ${target}`)
-  const requestUrl = item?.url ?? target
-  if (!/^https?:\/\//.test(requestUrl) || !URL.canParse(requestUrl)) throw new Error(`Invalid read target: ${target}`)
+  const key = normalizeCacheUrl(url)
+  const item = Object.hasOwn(state.items, key) ? state.items[key] : undefined
+  const requestUrl = url
   const meta: PageMeta = { requestUrl }
   let content = item?.fetched?.content
   if (content === undefined) {

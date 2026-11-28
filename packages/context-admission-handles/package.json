@@ -28,7 +28,8 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.19.0",
-    "banso-dsh-context-admission": "workspace:*"
+    "banso-dsh-context-admission": "workspace:*",
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

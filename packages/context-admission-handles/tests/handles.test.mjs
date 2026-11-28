@@ -78,7 +78,7 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-async function setup(t, { steps, researchBudget = 15, maxDirectChars = 100_000 }) {
+async function setup(t, { steps, researchBudget = 15, maxDirectChars = 100_000, searchHandler } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const errors = []
@@ -92,7 +92,8 @@ async function setup(t, { steps, researchBudget = 15, maxDirectChars = 100_000 }
   ctx.web.registerSearchProvider({
     id: 'fixture',
     available: () => true,
-    async search() {
+    async search(request) {
+      if (searchHandler !== undefined) return searchHandler(request)
       return {
         sources: [
           { url: 'https://example.com/a', title: 'Alpha', snippet: 'Alpha snippet' },
@@ -124,26 +125,30 @@ async function setup(t, { steps, researchBudget = 15, maxDirectChars = 100_000 }
   return { ctx, adapter, errors }
 }
 
-test('filters search sources and direct/extract web_read results by admitted handles', async t => {
+test('filters search sources and direct/extract web_read results by monotonic temporary handles without leaking handles into retained zone', async t => {
   const h = await setup(t, {
     steps: [
+      // Step 1: search returns 3 sources -> stamped S1, S2, S3
       { calls: [{ id: 's1', name: 'web_search', args: { queries: ['q'] } }] },
+      // Step 2: admit S1 & S3, web_read /a (direct) -> stamped S4
       {
         calls: [
           { id: 'a2', name: 'admit_materials', args: { handles: ['S1', 'S3'] } },
-          { id: 'r2', name: 'web_read', args: { target: 'S1', mode: 'direct' } },
+          { id: 'r2', name: 'web_read', args: { url: 'https://example.com/a', mode: 'direct' } },
         ],
       },
+      // Step 3: admit S4, web_read /a#1 (reuses cached page via normalized URL) -> stamped S5
       {
         calls: [
-          { id: 'a3', name: 'admit_materials', args: { handles: ['S1'] } },
-          { id: 'r3', name: 'web_read', args: { target: 'S1', mode: 'direct' } }, // reuses cached page
+          { id: 'a3', name: 'admit_materials', args: { handles: ['S4'] } },
+          { id: 'r3', name: 'web_read', args: { url: 'https://example.com/a#1', mode: 'direct' } },
         ],
       },
+      // Step 4: admit S5, web_read /c (extract) -> stamped S6
       {
         calls: [
-          { id: 'a4', name: 'admit_materials', args: { handles: ['S1'] } },
-          { id: 'r4', name: 'web_read', args: { target: 'S3', mode: 'extract', focus: 'revenue' } },
+          { id: 'a4', name: 'admit_materials', args: { handles: ['S5'] } },
+          { id: 'r4', name: 'web_read', args: { url: 'https://example.com/c', mode: 'extract', focus: 'revenue' } },
         ],
       },
       { text: 'FINAL' },
@@ -165,55 +170,64 @@ test('filters search sources and direct/extract web_read results by admitted han
     assert.ok(req.tools.some(tool => tool.name === 'admit_materials'))
   }
 
-  // Step 2 sees the temporary-zone wrapper and reminder listing S1, S2, S3 on the search tool result.
+  // Step 2 sees the temporary-zone wrapper, stamped handles S1, S2, S3, and preserved Research budget line outside </temporary_result>.
   const searchResult2 = h.adapter.requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === 's1')
   assert.ok(searchResult2)
   assert.match(textOf(searchResult2), /^<temporary_result handles="S1, S2, S3">\n/)
-  assert.match(textOf(searchResult2), /\n<\/temporary_result>\n\n\[Temporary: call admit_materials with useful handles from S1, S2, S3 \(or \[\]\)\.\]$/)
+  assert.match(textOf(searchResult2), /Material: S1\nURL: https:\/\/example\.com\/a/)
+  assert.match(textOf(searchResult2), /Material: S3\nURL: https:\/\/example\.com\/c/)
+  assert.match(textOf(searchResult2), /\n<\/temporary_result>\n\nResearch budget: 15\. Attempts used: 1\. Remaining: 14\.\n\n\[Temporary: call admit_materials with useful handles from S1, S2, S3 \(or \[\]\)\.\]$/)
 
-  // Step 3: Step 1 folded -> S1 and S3 retained inside <retained_materials>, S2 dropped, temporary wrapper not leaked.
+  // Step 3: Step 1 folded -> /a and /c retained inside <retained_materials> with NO handles; /b dropped.
   const req3 = h.adapter.requests[2].messages
   const admitted1 = req3.find(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.ok(admitted1)
-  assert.match(textOf(admitted1), /^<retained_materials handles="S1, S3">\n/)
+  assert.match(textOf(admitted1), /^<retained_materials>\n/)
   assert.match(textOf(admitted1), /\n<\/retained_materials>$/)
-  assert.match(textOf(admitted1), /Material: S1/)
-  assert.match(textOf(admitted1), /Material: S3/)
-  assert.doesNotMatch(textOf(admitted1), /Material: S2/)
+  assert.match(textOf(admitted1), /URL: https:\/\/example\.com\/a/)
+  assert.match(textOf(admitted1), /URL: https:\/\/example\.com\/c/)
+  assert.doesNotMatch(textOf(admitted1), /URL: https:\/\/example\.com\/b/)
   assert.doesNotMatch(textOf(admitted1), /Beta snippet/)
+  assert.doesNotMatch(textOf(admitted1), /Material: S\d+/)
   assert.doesNotMatch(textOf(admitted1), /\[Temporary:/)
   assert.doesNotMatch(textOf(admitted1), /<temporary_result/)
 
-  // Step 4: Step 2 folded -> S1 direct page text retained.
+  // Step 3 also sees web_read on /a received a brand-new monotonic handle S4.
+  const readResult3 = req3.find(m => m.role === 'tool' && m.toolCallId === 'r2')
+  assert.ok(readResult3)
+  assert.match(textOf(readResult3), /^<temporary_result handles="S4">\nMaterial: S4\nURL: https:\/\/example\.com\/a/)
+
+  // Step 4: Step 2 folded -> S4 direct page text retained without handle.
   const req4 = h.adapter.requests[3].messages
   const admittedMsgs4 = req4.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.equal(admittedMsgs4.length, 2)
   assert.match(textOf(admittedMsgs4[1]), /BODY FOR https:\/\/example\.com\/a/)
+  assert.doesNotMatch(textOf(admittedMsgs4[1]), /Material: S\d+/)
 
-  // Step 5: Step 3 (reused cached page) folded -> still retains page text via materials cache fallback!
+  // Step 5: Step 3 (reused cached page via /a#1) folded -> still retains page text via normalized URL cache!
   const req5 = h.adapter.requests[4].messages
   const admittedMsgs5 = req5.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.equal(admittedMsgs5.length, 3)
   assert.match(textOf(admittedMsgs5[2]), /BODY FOR https:\/\/example\.com\/a/)
-  // Step 4 extract result stays in active window for Step 5.
-  assert.ok(req5.some(m => m.role === 'tool' && textOf(m).includes('Extracted fact: revenue rose 20%.')))
+  // Step 4 extract result stays in temporary zone with handle S6 for Step 5.
+  assert.ok(req5.some(m => m.role === 'tool' && textOf(m).includes('<temporary_result handles="S6">') && textOf(m).includes('Extracted fact: revenue rose 20%.')))
 })
 
 test('tolerantly ignores unknown handles, supports empty [], and preserves budget independence', async t => {
   const h = await setup(t, {
     researchBudget: 2,
     steps: [
-      // Attempt 1/2
+      // Attempt 1/2 -> S1, S2, S3
       { calls: [{ id: 's1', name: 'web_search', args: { queries: ['q'] } }] },
-      // Partial valid + invalid handle; Attempt 2/2 (budget exhausted after this call)
+      // Partial valid + invalid handle; Attempt 2/2 (budget exhausted after this call) -> S4
       {
         calls: [
           { id: 'a2', name: 'admit_materials', args: { handles: ['S2', 'S99'] } },
-          { id: 'r2', name: 'web_read', args: { target: 'S2', mode: 'direct' } },
+          { id: 'r2', name: 'web_read', args: { url: 'https://example.com/b', mode: 'direct' } },
         ],
       },
       // Budget is now exhausted: web_search & web_read hidden, admit_materials still available!
-      // All-invalid non-empty handles -> no isError, records ignored notice on fold.
+      // All-invalid non-empty handles -> no isError, folds with unified fallback notice.
       { calls: [{ id: 'a3', name: 'admit_materials', args: { handles: ['S99'] } }] },
       { text: 'DONE' },
     ],
@@ -240,13 +254,14 @@ test('tolerantly ignores unknown handles, supports empty [], and preserves budge
   assert.ok(admitReceipt2)
   assert.equal(admitReceipt2.isError, false)
   assert.match(textOf(admitReceipt2), /Admitted to <retained_materials>: S2\./)
-  assert.match(textOf(admitReceipt2), /Ignored \(not in the current <temporary_result> zone; previously retained handles stay in context\): S99\./)
+  assert.match(textOf(admitReceipt2), /Ignored \(not in the current <temporary_result> zone; previously retained materials stay in context\): S99\./)
 
-  // Step 4: Step 1 kept S2 only; Step 2 (all-invalid S99) folded with brief ignored notice.
+  // Step 4: Step 1 kept /b only (without handle); Step 2 (all-invalid S99) folded with unified fallback.
   const admitted4 = h.adapter.requests[3].messages.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.equal(admitted4.length, 2)
-  assert.match(textOf(admitted4[0]), /Material: S2/)
-  assert.doesNotMatch(textOf(admitted4[0]), /Material: S1/)
+  assert.match(textOf(admitted4[0]), /URL: https:\/\/example\.com\/b/)
+  assert.doesNotMatch(textOf(admitted4[0]), /URL: https:\/\/example\.com\/a/)
+  assert.doesNotMatch(textOf(admitted4[0]), /Material: S\d+/)
   assert.equal(textOf(admitted4[1]), formatUnadmittedFallback(1, 2))
 })
 
@@ -277,4 +292,60 @@ test('explicit empty handles [] folds to empty user/message', async t => {
   assert.ok(folded)
   assert.deepEqual(folded.content, [])
   assert.equal(folded.source.admissionCallSeqs.length, 1)
+})
+
+test('concurrent parallel managed tools allocate distinct handles and admit accurately regardless of completion order', async t => {
+  const releases = new Map()
+  const h = await setup(t, {
+    searchHandler: request => new Promise(resolve => {
+      releases.set(request.query, () => resolve({
+        sources: request.query === 'q1'
+          ? [{ url: 'https://example.com/q1', title: 'Q1', snippet: 'Q1 snippet' }]
+          : [{ url: 'https://example.com/q2', title: 'Q2', snippet: 'Q2 snippet' }],
+        truncated: false,
+      }))
+    }),
+    steps: [
+      {
+        calls: [
+          { id: 'c1', name: 'web_search', args: { queries: ['q1'] } },
+          { id: 'c2', name: 'web_search', args: { queries: ['q2'] } },
+        ],
+      },
+      {
+        calls: [
+          { id: 'a2', name: 'admit_materials', args: { handles: ['S2'] } },
+          { id: 'r2', name: 'web_read', args: { url: 'https://example.com/q1', mode: 'direct' } },
+        ],
+      },
+      { text: 'DONE' },
+    ],
+  })
+
+  const { agent } = await h.ctx.agents.create({
+    sessionId: SessionId('handles-concurrent'),
+    agentOptions: { provider: 'mock', model: 'mock-m' },
+  })
+  const idle = (async () => {
+    agent.followup(userText('Parallel search'))
+    await agent.whenIdle()
+  })()
+  for (let i = 0; i < 100 && releases.size < 2; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(releases.size, 2)
+  // Resolve q2 BEFORE q1 to verify out-of-order completion still maps S2 to its exact URL.
+  releases.get('q2')()
+  releases.get('q1')()
+  await idle
+
+  assert.deepEqual(h.errors, [])
+  const step1Tools = h.adapter.requests[1].messages.filter(m => m.role === 'tool')
+  const s2Tool = step1Tools.find(m => textOf(m).includes('Material: S2\n'))
+  assert.ok(s2Tool)
+  const expectedUrl = textOf(s2Tool).match(/Material: S2\nURL: (\S+)/)[1]
+
+  const folded1 = h.adapter.requests[2].messages.find(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
+  assert.ok(folded1)
+  assert.match(textOf(folded1), new RegExp(`URL: ${expectedUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+  const otherUrl = expectedUrl.endsWith('/q1') ? 'https://example.com/q2' : 'https://example.com/q1'
+  assert.doesNotMatch(textOf(folded1), new RegExp(`URL: ${otherUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
 })

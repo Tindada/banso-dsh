@@ -5,12 +5,12 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { ToolDefinition, ToolRegistrationOptions } from '@deepseek-ai/dsh-tools'
 import type { MaterialsState } from '../types.js'
 
-/** Retain native search execution, output and metadata while updating tool description for material handles. */
+/** Retain native search execution, output and metadata while updating tool description. */
 export function wrapWebTool(original: ToolDefinition): ToolDefinition {
   if (original.name === 'web_search') {
     return {
       ...original,
-      description: 'Search the web for sources. Returns discovered source URLs, titles, available snippets, stable session-local material handles, and an optional search answer.',
+      description: 'Search the web for sources. Returns discovered source URLs, titles, available snippets, and an optional search answer.',
     }
   }
 

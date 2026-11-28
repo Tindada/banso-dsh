@@ -14,7 +14,6 @@ export interface Evidence {
 }
 
 export interface Material {
-  handle: string
   url: string
   title?: string | undefined
   snippet?: string | undefined
@@ -33,8 +32,6 @@ export interface PendingCall {
 export interface MaterialsState {
   budget: { used: number }
   items: Record<string, Material>
-  urlIndex: Record<string, string>
-  nextHandle: number
   pendingCalls: Record<string, PendingCall>
 }
 

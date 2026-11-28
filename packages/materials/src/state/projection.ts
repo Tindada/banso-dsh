@@ -52,8 +52,23 @@ const evidenceSchema = z.object({
   time: z.number(),
 })
 
+/**
+ * Normalize a URL for page cache indexing by stripping ordinary page anchors (`#section`, `#1`)
+ * while preserving SPA hash routes (`#/...`, `#!...`).
+ */
+export function normalizeCacheUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    if (parsed.hash && !parsed.hash.startsWith('#/') && !parsed.hash.startsWith('#!')) {
+      parsed.hash = ''
+    }
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
 const materialSchema = sourceSchema.extend({
-  handle: z.string(),
   fetched: fetchedSchema.optional(),
   evidence: z.array(evidenceSchema).optional(),
 })
@@ -61,8 +76,6 @@ const materialSchema = sourceSchema.extend({
 const stateSchema: z.ZodType<MaterialsState> = z.object({
   budget: z.object({ used: z.number().int().nonnegative() }),
   items: z.record(z.string(), materialSchema),
-  urlIndex: z.record(z.string(), z.string()),
-  nextHandle: z.number().int().positive(),
   pendingCalls: z.record(
     z.string(),
     z.object({
@@ -74,8 +87,6 @@ const stateSchema: z.ZodType<MaterialsState> = z.object({
 })
 
 export interface SearchSourceOutcome {
-  handle: string
-  existing: boolean
   url: string
   title?: string | undefined
   snippet?: string | undefined
@@ -89,7 +100,6 @@ export interface SearchOutcome {
 }
 
 export interface ReadOutcome {
-  handle: string
   requestUrl: string
   mode: ReadMode
   fetched?: FetchedContent | undefined
@@ -110,7 +120,6 @@ function cloneMutableState(state: MaterialsState): MaterialsState {
   return {
     ...state,
     items: { ...state.items },
-    urlIndex: { ...state.urlIndex },
   }
 }
 
@@ -119,15 +128,12 @@ function upsert(
   state: MaterialsState,
   url: string,
   update: (item: Material) => Material,
-): { handle: string; previous: Material | undefined; item: Material } {
-  const existing = Object.hasOwn(state.urlIndex, url) ? state.urlIndex[url]! : undefined
-  const handle = existing ?? `S${state.nextHandle++}`
-  const previous = existing === undefined ? undefined : state.items[handle]
-
-  state.urlIndex[url] = handle
-  const item = update(previous ?? { handle, url })
-  state.items[handle] = item
-  return { handle, previous, item }
+): { previous: Material | undefined; item: Material } {
+  const key = normalizeCacheUrl(url)
+  const previous = Object.hasOwn(state.items, key) ? state.items[key] : undefined
+  const item = update(previous ?? { url })
+  state.items[key] = item
+  return { previous, item }
 }
 
 /** Shared pure transition for web_search metadata, used by both post-execute rendering and projection fold. */
@@ -141,10 +147,8 @@ export function applySearchMeta(
   const next = cloneMutableState(state)
   const sources: SearchSourceOutcome[] = []
   for (const source of parsed.data.sources) {
-    const { handle, previous } = upsert(next, source.url, item => ({ ...item, ...source }))
+    upsert(next, source.url, item => ({ ...item, ...source }))
     sources.push({
-      handle,
-      existing: previous !== undefined,
       url: source.url,
       ...(source.title !== undefined ? { title: source.title } : {}),
       ...(source.snippet !== undefined ? { snippet: source.snippet } : {}),
@@ -175,7 +179,7 @@ export function applyReadMeta(
 
   const evidenceGroup = mode === 'extract' ? parsed.data : undefined
   const next = cloneMutableState(state)
-  const { handle, previous, item: saved } = upsert(next, requestUrl, item => {
+  const { previous, item: saved } = upsert(next, requestUrl, item => {
     let updated: Material = item.fetched === undefined && content !== undefined
       ? {
           ...item,
@@ -198,7 +202,6 @@ export function applyReadMeta(
   return {
     next,
     outcome: {
-      handle,
       requestUrl,
       mode,
       ...(saved.fetched !== undefined ? { fetched: saved.fetched } : {}),
@@ -262,8 +265,8 @@ export function applyMaterials(state: MaterialsState, event: SessionEvent): Mate
 // Derived index over existing tool facts, not a new whole-state event domain.
 export const materialsProjection: ProjectionDefinition<'bansoMaterials', MaterialsState> = {
   key: 'bansoMaterials',
-  stateVersion: 4,
+  stateVersion: 5,
   stateSchema,
-  init: () => ({ budget: { used: 0 }, items: {}, urlIndex: {}, nextHandle: 1, pendingCalls: {} }),
+  init: () => ({ budget: { used: 0 }, items: {}, pendingCalls: {} }),
   apply: applyMaterials,
 }

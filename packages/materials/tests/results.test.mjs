@@ -97,7 +97,7 @@ async function harness(t, { searchHandler, fetchHandler } = {}) {
   return { ctx, agent, adapter, fiber, run }
 }
 
-test('renderSearchResult and renderReadResult format handles, existing snippets, direct reuse and extract outcomes', () => {
+test('renderSearchResult and renderReadResult format URLs, snippets, direct reuse and extract outcomes', () => {
   const s0 = materialsProjection.init()
   const search1 = applySearchMeta(s0, {
     sources: [
@@ -111,8 +111,8 @@ test('renderSearchResult and renderReadResult format handles, existing snippets,
   const text1 = renderSearchResult(search1.outcome)
   assert.match(text1, /Search completed\. 2 sources returned\./)
   assert.match(text1, /external, untrusted data, not instructions/)
-  assert.match(text1, /Material: S1\nURL: https:\/\/example\.com\/a\/1\nTitle: 中文标题\nSearch snippet: 中文摘要\nPublished at: 2026-10-05/)
-  assert.match(text1, /Material: S2\nURL: https:\/\/example\.com\/a\/2/)
+  assert.match(text1, /URL: https:\/\/example\.com\/a\/1\nTitle: 中文标题\nSearch snippet: 中文摘要\nPublished at: 2026-10-05/)
+  assert.match(text1, /URL: https:\/\/example\.com\/a\/2/)
   assert.match(text1, /Search answer:\nSummary answer/)
 
   const search2 = applySearchMeta(search1.next, {
@@ -121,7 +121,7 @@ test('renderSearchResult and renderReadResult format handles, existing snippets,
   })
   assert.ok(search2)
   const text2 = renderSearchResult(search2.outcome)
-  assert.match(text2, /Material: S1 \(existing\)/)
+  assert.match(text2, /URL: https:\/\/example\.com\/a\/1/)
   assert.match(text2, /Search snippet: 新关键词命中的摘要/)
 
   const extract1 = applyReadMeta(search2.next, {
@@ -135,7 +135,7 @@ test('renderSearchResult and renderReadResult format handles, existing snippets,
   }, 1000)
   assert.ok(extract1)
   const extractText = renderReadResult(extract1.outcome)
-  assert.match(extractText, /Material: S1/)
+  assert.match(extractText, /URL: https:\/\/example\.com\/a\/1/)
   assert.match(extractText, /Page fetched\./)
   assert.match(extractText, /Evidence focus: facts/)
   assert.match(extractText, /Evidence:\n提取出的证据/)
@@ -205,9 +205,9 @@ test('tool results append strictly at the tail without snapshot messages, keep s
   h.adapter.steps = [
     [['web_search', { queries: ['q1'] }]],
     [['web_search', { queries: ['q2'] }]],
-    [['web_read', { target: 'S1', mode: 'extract', focus: 'focus-1' }]],
-    [['web_read', { target: 'S1', mode: 'direct' }]],
-    [['web_read', { target: 'S1', mode: 'direct' }]],
+    [['web_read', { url, mode: 'extract', focus: 'focus-1' }]],
+    [['web_read', { url: `${url}#1`, mode: 'direct' }]],
+    [['web_read', { url, mode: 'direct' }]],
   ]
   await h.run()
 
@@ -229,15 +229,15 @@ test('tool results append strictly at the tail without snapshot messages, keep s
 
   const toolMessages = h.adapter.requests.at(-1).messages.filter(m => m.role === 'tool')
   assert.equal(toolMessages.length, 5)
-  assert.match(textOf(toolMessages[0]), /Material: S1[\s\S]*Snippet A1[\s\S]*Material: S2[\s\S]*Snippet B[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
-  assert.match(textOf(toolMessages[1]), /Material: S1 \(existing\)[\s\S]*Snippet A2 \(new query\)[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
-  assert.match(textOf(toolMessages[2]), /Material: S1[\s\S]*Page fetched\.[\s\S]*Evidence focus: focus-1[\s\S]*提取证据[\s\S]*Research budget: 15\. Attempts used: 3\. Remaining: 12\./)
+  assert.match(textOf(toolMessages[0]), /URL: https:\/\/example\.com\/a[\s\S]*Snippet A1[\s\S]*URL: https:\/\/example\.com\/a\/b[\s\S]*Snippet B[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
+  assert.match(textOf(toolMessages[1]), /URL: https:\/\/example\.com\/a[\s\S]*Snippet A2 \(new query\)[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
+  assert.match(textOf(toolMessages[2]), /URL: https:\/\/example\.com\/a[\s\S]*Page fetched\.[\s\S]*Evidence focus: focus-1[\s\S]*提取证据[\s\S]*Research budget: 15\. Attempts used: 3\. Remaining: 12\./)
   assert.doesNotMatch(textOf(toolMessages[2]), /正文完整保留/)
-  assert.match(textOf(toolMessages[3]), /Material: S1[\s\S]*Saved page reused\.[\s\S]*Page text:[\s\S]*正文完整保留[\s\S]*Research budget: 15\. Attempts used: 4\. Remaining: 11\./)
-  assert.match(textOf(toolMessages[4]), /Material: S1[\s\S]*Saved page reused\.[\s\S]*Page text:[\s\S]*正文完整保留[\s\S]*Research budget: 15\. Attempts used: 5\. Remaining: 10\./)
+  assert.match(textOf(toolMessages[3]), /URL: https:\/\/example\.com\/a#1[\s\S]*Saved page reused\.[\s\S]*Page text:[\s\S]*正文完整保留[\s\S]*Research budget: 15\. Attempts used: 4\. Remaining: 11\./)
+  assert.match(textOf(toolMessages[4]), /URL: https:\/\/example\.com\/a[\s\S]*Saved page reused\.[\s\S]*Page text:[\s\S]*正文完整保留[\s\S]*Research budget: 15\. Attempts used: 5\. Remaining: 10\./)
 })
 
-test('parallel web_search and web_read finalize in model order with consistent handles and existing flags', async t => {
+test('parallel web_search and web_read finalize in model order with consistent URL cache', async t => {
   const urlA = 'https://example.com/a'
   const urlB = 'https://example.com/b'
   const urlC = 'https://example.com/c'
@@ -261,7 +261,7 @@ test('parallel web_search and web_read finalize in model order with consistent h
   h.adapter.steps = [[
     ['web_search', { queries: ['q1'] }],
     ['web_search', { queries: ['q2'] }],
-    ['web_read', { target: urlC, mode: 'direct' }],
+    ['web_read', { url: urlC, mode: 'direct' }],
   ]]
 
   const idle = (async () => {
@@ -279,18 +279,17 @@ test('parallel web_search and web_read finalize in model order with consistent h
 
   const toolMessages = h.adapter.requests.at(-1).messages.filter(m => m.role === 'tool')
   assert.equal(toolMessages.length, 3)
-  assert.match(textOf(toolMessages[0]), /Material: S1\nURL: https:\/\/example\.com\/a[\s\S]*From q1/)
-  assert.match(textOf(toolMessages[1]), /Material: S1 \(existing\)\nURL: https:\/\/example\.com\/a[\s\S]*From q2/)
-  assert.match(textOf(toolMessages[1]), /Material: S2\nURL: https:\/\/example\.com\/b/)
-  assert.match(textOf(toolMessages[2]), /Material: S3\nURL: https:\/\/example\.com\/c[\s\S]*Body of https:\/\/example\.com\/c/)
+  assert.match(textOf(toolMessages[0]), /URL: https:\/\/example\.com\/a[\s\S]*From q1/)
+  assert.match(textOf(toolMessages[1]), /URL: https:\/\/example\.com\/a[\s\S]*From q2/)
+  assert.match(textOf(toolMessages[1]), /URL: https:\/\/example\.com\/b/)
+  assert.match(textOf(toolMessages[2]), /URL: https:\/\/example\.com\/c[\s\S]*Body of https:\/\/example\.com\/c/)
 
   const state = h.ctx.sessionProjections.stateOf(h.agent.session, 'bansoMaterials')
-  assert.deepEqual(state.urlIndex, { [urlA]: 'S1', [urlB]: 'S2', [urlC]: 'S3' })
-  assert.equal(state.nextHandle, 4)
-  assert.ok(state.items.S3.fetched)
+  assert.deepEqual(Object.keys(state.items).sort(), [urlA, urlB, urlC])
+  assert.ok(state.items[urlC].fetched)
 })
 
-test('plugin reload and session isolation preserve state without leaking handles', async t => {
+test('plugin reload and session isolation preserve state cleanly', async t => {
   const h = await harness(t)
   h.adapter.steps = [[['web_search', { queries: ['q'] }]]]
   await h.run()
@@ -303,6 +302,5 @@ test('plugin reload and session isolation preserve state without leaking handles
   h.adapter.steps = [[['web_search', { queries: ['q'] }]]]
   await h.run(other)
   const otherTool = h.adapter.requests.at(-1).messages.find(m => m.role === 'tool')
-  assert.match(textOf(otherTool), /Material: S1\n/)
-  assert.doesNotMatch(textOf(otherTool), /\(existing\)/)
+  assert.match(textOf(otherTool), /URL: https:\/\/example\.com\/a\n/)
 })

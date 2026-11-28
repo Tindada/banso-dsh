@@ -53,7 +53,7 @@ async function setup(t, limit) {
       const batch = await ctx.tools.execute({
         ...(target === undefined ? {} : { agent: target }),
         ...(toolSet === undefined ? {} : { toolSet }),
-        calls: [{ type: 'tool-call', id: callId, name: 'web_read', arguments: JSON.stringify({ target: 'S999', mode: 'direct' }) }],
+        calls: [{ type: 'tool-call', id: callId, name: 'web_read', arguments: JSON.stringify({ url: 'not-a-url', mode: 'direct' }) }],
         signal,
       })
       return batch.results[0].result
@@ -106,7 +106,7 @@ test('budget is session-local, reports usage on failed tool results, and disappe
   const failed = await h.execute(id, h.agent, admitted)
   assert.equal(failed.isError, true)
   assert.doesNotMatch(textOf(failed), /budget exhausted/)
-  assert.match(textOf(failed), /Unknown material handle: S999[\s\S]*Research budget: 1\. Attempts used: 1\. Remaining: 0\./)
+  assert.match(textOf(failed), /Invalid read url: not-a-url[\s\S]*Research budget: 1\. Attempts used: 1\. Remaining: 0\./)
   assert.ok(!(await h.names(h.agent)).includes('web_search'))
   assert.ok(!(await h.names(h.agent)).includes('web_read'))
   assert.ok((await h.names(h.other)).includes('web_search'))

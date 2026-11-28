@@ -7,10 +7,10 @@ import type { ReadConfig } from './tools/read.js'
 import { registerSearchWrapper } from './tools/search.js'
 import { registerFetchRestriction } from './tools/fetch-policy.js'
 import { registerWebGuidance } from './context/guidance.js'
-import { materialsProjection, readMetaSchema, searchMetaSchema } from './state/projection.js'
+import { materialsProjection, normalizeCacheUrl, readMetaSchema, searchMetaSchema } from './state/projection.js'
 import { registerResultRenderer } from './tools/results.js'
 
-export { materialsProjection, readMetaSchema, searchMetaSchema }
+export { materialsProjection, normalizeCacheUrl, readMetaSchema, searchMetaSchema }
 
 export type {
   Material,
