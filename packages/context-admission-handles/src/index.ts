@@ -27,11 +27,15 @@ export const Config: z<Config> = z.object({
 })
 
 const ADMISSION_GUIDANCE = [
-  'Context admission (required every research step):',
-  'Raw web_search and web_read results from a step remain visible for ONLY the immediately following step, after which they are cleared from context.',
-  `Every time you receive web_search or web_read results, you MUST call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in the next step to retain useful material handles (e.g. ["S1", "S3"]), or pass [] to explicitly discard them. Always issue ${ADMIT_MATERIALS_TOOL_NAME} in parallel with your next web_search or web_read calls in the same step.`,
-  `The ONLY exception is when you are giving the final answer immediately with no further tool calls — in that case, answer directly without calling ${ADMIT_MATERIALS_TOOL_NAME}.`,
-  'If you later need full text from a retained source URL, call web_read on it again.',
+  'Context management (two zones):',
+  'Research tool results (web_search, web_read) pass through two zones:',
+  '1. Temporary zone (<temporary_result>): Raw results from the immediately preceding step ONLY. They remain visible for one step and are cleared after the next step.',
+  `2. Retained zone (<retained_materials>): Materials admitted via ${ADMIT_MATERIALS_TOOL_NAME}. They stay in context permanently and are NEVER cleared.`,
+  '',
+  'Rules:',
+  `- Whenever <temporary_result> blocks are present, call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in the next step to retain useful handles from that step in <retained_materials>, or pass [] to discard them. Skip this only if you are giving the final answer now with no further tool calls.`,
+  `- Incremental only: handles already in <retained_materials> are permanently kept. Never pass them to ${ADMIT_MATERIALS_TOOL_NAME} again.`,
+  `- Always issue ${ADMIT_MATERIALS_TOOL_NAME} in parallel with your next web_search or web_read calls in the same step.`,
 ].join('\n')
 
 function extractRenderedHandles(content: readonly ContentBlock[]): string[] {
@@ -50,19 +54,30 @@ function extractRenderedHandles(content: readonly ContentBlock[]): string[] {
   return handles
 }
 
-function appendActiveWindowReminder(content: readonly ContentBlock[]): ContentBlock[] {
+function wrapTemporaryResult(content: readonly ContentBlock[]): ContentBlock[] {
   const handles = extractRenderedHandles(content)
+  const openTag = handles.length > 0
+    ? `<temporary_result handles="${handles.join(', ')}">`
+    : '<temporary_result>'
   const reminder = handles.length > 0
-    ? `[Active window: handles ${handles.join(', ')} will be cleared after the next step. Required: call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in parallel with your next tool calls (or [] to discard), unless you are giving the final answer now.]`
-    : `[Active window: this step's results will be cleared after the next step. Required: call ${ADMIT_MATERIALS_TOOL_NAME}({ handles: [] }) in parallel with your next tool calls, unless you are giving the final answer now.]`
+    ? `[Temporary: call ${ADMIT_MATERIALS_TOOL_NAME} with useful handles from ${handles.join(', ')} (or []).]`
+    : '[Temporary: no handles.]'
+  const closeSection = `</temporary_result>\n\n${reminder}`
 
   const blocks = [...content]
+  const first = blocks[0]
+  if (first?.type === 'text') {
+    blocks[0] = { ...first, text: `${openTag}\n${first.text}` }
+  } else {
+    blocks.unshift({ type: 'text', text: openTag })
+  }
+
   const last = blocks.at(-1)
   if (last?.type === 'text') {
-    blocks[blocks.length - 1] = { ...last, text: `${last.text}\n\n${reminder}` }
-    return blocks
+    blocks[blocks.length - 1] = { ...last, text: `${last.text}\n${closeSection}` }
+  } else {
+    blocks.push({ type: 'text', text: closeSection })
   }
-  blocks.push({ type: 'text', text: reminder })
   return blocks
 }
 
@@ -98,13 +113,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.tools.register(defineTool({
     name: ADMIT_MATERIALS_TOOL_NAME,
-    description: 'Select material handles from the immediately preceding research step to retain in persistent context before that step is cleared. Pass [] to discard all items from the previous step.',
+    description: 'Admit selected material handles from the immediately preceding step\'s <temporary_result> blocks into permanent <retained_materials> before the temporary results are cleared. Pass [] to discard all temporary results.',
     parameters: {
       handles: {
         type: 'array',
         items: { type: 'string' },
         required: true,
-        description: 'Material handles (e.g. ["S1", "S3"]) from the previous step to keep, or [] to keep none.',
+        description: 'Material handles from the immediately preceding step to admit (e.g. ["S8", "S9"]), or [] to admit none.',
       },
     },
     isConcurrencySafe: () => true,
@@ -125,12 +140,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       render: (_args, value) => {
         const parts: string[] = []
         if (value.admitted.length > 0) {
-          parts.push(`Admitted handles: ${value.admitted.join(', ')}.`)
+          parts.push(`Admitted to <retained_materials>: ${value.admitted.join(', ')}.`)
         } else {
           parts.push('Admitted 0 handles.')
         }
         if (value.ignored.length > 0) {
-          parts.push(`Ignored (not in active step): ${value.ignored.join(', ')}.`)
+          parts.push(`Ignored (not in the current <temporary_result> zone; previously retained handles stay in context): ${value.ignored.join(', ')}.`)
         }
         return [{ type: 'text', text: parts.join(' ') }]
       },
@@ -152,7 +167,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const baseContent = decision.content ?? result.content
     return {
       kind: 'accept',
-      content: appendActiveWindowReminder(baseContent),
+      content: wrapTemporaryResult(baseContent),
       ...(decision.additionalContexts !== undefined ? { additionalContexts: decision.additionalContexts } : {}),
     }
   }, { prepend: true })

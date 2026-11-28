@@ -165,20 +165,24 @@ test('filters search sources and direct/extract web_read results by admitted han
     assert.ok(req.tools.some(tool => tool.name === 'admit_materials'))
   }
 
-  // Step 2 sees the active-window reminder listing S1, S2, S3 on the search tool result.
+  // Step 2 sees the temporary-zone wrapper and reminder listing S1, S2, S3 on the search tool result.
   const searchResult2 = h.adapter.requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === 's1')
   assert.ok(searchResult2)
-  assert.match(textOf(searchResult2), /\[Active window: handles S1, S2, S3 will be cleared after the next step\./)
+  assert.match(textOf(searchResult2), /^<temporary_result handles="S1, S2, S3">\n/)
+  assert.match(textOf(searchResult2), /\n<\/temporary_result>\n\n\[Temporary: call admit_materials with useful handles from S1, S2, S3 \(or \[\]\)\.\]$/)
 
-  // Step 3: Step 1 folded -> S1 and S3 retained, S2 dropped, reminder not leaked into fixed context.
+  // Step 3: Step 1 folded -> S1 and S3 retained inside <retained_materials>, S2 dropped, temporary wrapper not leaked.
   const req3 = h.adapter.requests[2].messages
   const admitted1 = req3.find(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
   assert.ok(admitted1)
+  assert.match(textOf(admitted1), /^<retained_materials handles="S1, S3">\n/)
+  assert.match(textOf(admitted1), /\n<\/retained_materials>$/)
   assert.match(textOf(admitted1), /Material: S1/)
   assert.match(textOf(admitted1), /Material: S3/)
   assert.doesNotMatch(textOf(admitted1), /Material: S2/)
   assert.doesNotMatch(textOf(admitted1), /Beta snippet/)
-  assert.doesNotMatch(textOf(admitted1), /Active window:/)
+  assert.doesNotMatch(textOf(admitted1), /\[Temporary:/)
+  assert.doesNotMatch(textOf(admitted1), /<temporary_result/)
 
   // Step 4: Step 2 folded -> S1 direct page text retained.
   const req4 = h.adapter.requests[3].messages
@@ -235,8 +239,8 @@ test('tolerantly ignores unknown handles, supports empty [], and preserves budge
   const admitReceipt2 = h.adapter.requests[2].messages.find(m => m.role === 'tool' && m.toolCallId === 'a2')
   assert.ok(admitReceipt2)
   assert.equal(admitReceipt2.isError, false)
-  assert.match(textOf(admitReceipt2), /Admitted handles: S2\./)
-  assert.match(textOf(admitReceipt2), /Ignored \(not in active step\): S99\./)
+  assert.match(textOf(admitReceipt2), /Admitted to <retained_materials>: S2\./)
+  assert.match(textOf(admitReceipt2), /Ignored \(not in the current <temporary_result> zone; previously retained handles stay in context\): S99\./)
 
   // Step 4: Step 1 kept S2 only; Step 2 (all-invalid S99) folded with brief ignored notice.
   const admitted4 = h.adapter.requests[3].messages.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
