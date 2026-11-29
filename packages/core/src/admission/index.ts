@@ -12,6 +12,7 @@ import {
   MANAGED_RESEARCH_TOOLS,
   admissionProjection,
   allocateHandles,
+  findActiveStepIndex,
 } from './projection.js'
 import type { AdmissionState } from './projection.js'
 import { CLEARED_RESULT_TEXT, renderTemporaryResult } from './render.js'
@@ -40,9 +41,8 @@ const ADMISSION_GUIDANCE = [
   `2. Retained zone (<retained_materials>): Materials admitted via ${ADMIT_MATERIALS_TOOL_NAME}. Admitted items replace their original tool result in place and stay in context permanently; unadmitted results are cleared.`,
   '',
   'Rules:',
-  `- Whenever <temporary_result> blocks are present, call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in the next step to retain useful items, or ${ADMIT_MATERIALS_TOOL_NAME}({ handles: [] }) if none are worth keeping.`,
+  `- When calling web_search or web_read while <temporary_result> blocks are present, call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in parallel to retain useful items (or [] to discard).`,
   '- Handles (S1, S2, ...) are temporary internal IDs for ' + ADMIT_MATERIALS_TOOL_NAME + ' only; never include them in user-facing answers.',
-  `- Always issue ${ADMIT_MATERIALS_TOOL_NAME} in parallel with your next web_search or web_read calls in the same step.`,
 ].join('\n')
 
 const admitOutputSchema = {
@@ -70,10 +70,8 @@ function admitActiveHandles(
   state: AdmissionState,
   requested: readonly string[],
 ): { admitted: string[]; ignored: string[] } {
-  const { turn, step } = state.currentPosition
-  const activeStep = state.steps.findLast(
-    s => s.turn === turn && s.step === step - 1 && s.results.length > 0,
-  )
+  const activeIdx = findActiveStepIndex(state.steps, state.currentPosition)
+  const activeStep = activeIdx === -1 ? undefined : state.steps[activeIdx]
 
   if (activeStep === undefined) {
     return { admitted: [], ignored: [...requested] }
@@ -100,7 +98,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.tools.register(defineTool({
     name: ADMIT_MATERIALS_TOOL_NAME,
-    description: 'Admit selected material handles from the immediately preceding step\'s <temporary_result> blocks into permanent <retained_materials> before temporary results are cleared. Pass [] to discard all temporary results.',
+    description: 'Admit selected handles from the latest <temporary_result> blocks into permanent <retained_materials> (or [] to discard). Call in parallel with your next web_search or web_read calls.',
     parameters: {
       handles: {
         type: 'array',

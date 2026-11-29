@@ -84,6 +84,20 @@ const admitMetaSchema = z.object({
 })
 
 /**
+ * Locate the single active `PendingStep` eligible for admission at `position`:
+ * - within a turn (`step > 1`): the immediately preceding step (`turn, step - 1`);
+ * - at the start of a new turn (`step === 1`): the trailing pending step of `turn - 1`.
+ */
+export function findActiveStepIndex(steps: readonly PendingStep[], position: StepPosition): number {
+  if (position.step > 1) {
+    return steps.findLastIndex(
+      s => s.turn === position.turn && s.step === position.step - 1 && s.results.length > 0,
+    )
+  }
+  return steps.findLastIndex(s => s.turn === position.turn - 1 && s.results.length > 0)
+}
+
+/**
  * Pure transition allocating monotonic temporary admission handles for one managed tool result.
  * Used identically by `tools/post-execute` rendering and the session projection fold.
  * Returns empty handles for errored calls, empty search results, or failed `web_read` fetches.
@@ -222,7 +236,7 @@ export const admissionProjection: ProjectionDefinition<'bansoContextAdmission', 
       }
 
       if (toolName === ADMIT_MATERIALS_TOOL_NAME && !isError) {
-        const prevIdx = state.steps.findLastIndex(s => s.turn === event.data.turn && s.step === event.data.step - 1)
+        const prevIdx = findActiveStepIndex(state.steps, { turn: event.data.turn, step: event.data.step })
         if (prevIdx === -1) {
           return { ...state, pendingCalls: nextPending }
         }

@@ -376,7 +376,7 @@ test('leaves empty search, failed fetch, and tool errors untouched without tempo
   }
 })
 
-test('clears unadmitted results across turns and unions multiple admit_materials calls in one step', async t => {
+test('carries trailing step across turn boundary for Turn 2 step 1 admission and unions multiple admit_materials calls', async t => {
   const { adapter, errors, runTurn } = await setup(t, {
     steps: [
       // Turn 1: search then answer directly without calling admit_materials.
@@ -385,11 +385,15 @@ test('clears unadmitted results across turns and unions multiple admit_materials
         calls: [{ id: 't1_s1', name: 'web_search', args: { queries: ['turn1'] } }],
       },
       { text: 'Turn 1 answer.' },
-      // Turn 2: search, then call admit_materials twice in parallel in step 2.
+      // Turn 2 step 1: sees Turn 1's trailing <temporary_result>, admits S2 from Turn 1, and starts new search.
       {
-        text: 'Turn 2 step 1 search.',
-        calls: [{ id: 't2_s1', name: 'web_search', args: { queries: ['turn2'] } }],
+        text: 'Turn 2 step 1 admit Turn 1 handle S2 and search.',
+        calls: [
+          { id: 't2_a0', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S2'] } },
+          { id: 't2_s1', name: 'web_search', args: { queries: ['turn2'] } },
+        ],
       },
+      // Turn 2 step 2: double admit S4 and S6 in parallel.
       {
         text: 'Turn 2 step 2 double admit.',
         calls: [
@@ -405,14 +409,22 @@ test('clears unadmitted results across turns and unions multiple admit_materials
   await runTurn('Turn 2 question')
   assert.deepEqual(errors, [])
 
-  // Turn 2 step 1 request should see Turn 1's unadmitted search cleared in place.
+  // Turn 2 step 1 still sees Turn 1's trailing search in <temporary_result> active window.
   const turn2Req1 = adapter.requests[2].messages
-  const t1Search = turn2Req1.find(m => m.role === 'tool' && m.toolCallId === 't1_s1')
-  assert.ok(t1Search)
-  assert.equal(textOf(t1Search), CLEARED_RESULT_TEXT)
+  const t1SearchOnT2S1 = turn2Req1.find(m => m.role === 'tool' && m.toolCallId === 't1_s1')
+  assert.ok(t1SearchOnT2S1)
+  assert.match(textOf(t1SearchOnT2S1), /<temporary_result handles="S1, S2, S3">/)
   assert.ok(turn2Req1.find(m => m.role === 'assistant' && textOf(m).includes('Turn 1 step 1 search.')))
 
-  // Turn 2 step 3 request should see both S4 (Alpha) and S6 (Gamma) retained, excluding S5 (Beta).
+  // Turn 2 step 2 sees Turn 1's search replaced in place with S2 (Beta) admitted during Turn 2 step 1.
+  const turn2Req2 = adapter.requests[3].messages
+  const t1SearchOnT2S2 = turn2Req2.find(m => m.role === 'tool' && m.toolCallId === 't1_s1')
+  assert.ok(t1SearchOnT2S2)
+  assert.match(textOf(t1SearchOnT2S2), /<retained_materials>/)
+  assert.match(textOf(t1SearchOnT2S2), /https:\/\/example\.com\/b/)
+  assert.doesNotMatch(textOf(t1SearchOnT2S2), /https:\/\/example\.com\/a/)
+
+  // Turn 2 step 3 sees both S4 (Alpha) and S6 (Gamma) retained, excluding S5 (Beta).
   const turn2Req3 = adapter.requests[4].messages
   const t2Search = turn2Req3.find(m => m.role === 'tool' && m.toolCallId === 't2_s1')
   assert.ok(t2Search)
@@ -522,19 +534,21 @@ test('JSONL persistence reload preserves replaced results without double-folding
   await agent2.whenIdle()
   assert.deepEqual(h2.errors, [])
 
-  // Turn 2 step 1 sees p1 retained (not double-folded) and p2s cleared in place.
+  // Turn 2 step 1 sees p1 retained (not double-folded) and p2s carried over as active <temporary_result>.
   const req1Msgs = h2.adapter.requests[0].messages
   const p1 = req1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p1')
-  const p2s = req1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p2s')
-  assert.ok(p1 && p2s)
+  const p2sOnT2S1 = req1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p2s')
+  assert.ok(p1 && p2sOnT2S1)
   assert.match(textOf(p1), /<retained_materials>[\s\S]*https:\/\/example\.com\/a/)
-  assert.equal(textOf(p2s), CLEARED_RESULT_TEXT)
+  assert.match(textOf(p2sOnT2S1), /<temporary_result handles="S4, S5, S6">/)
   assert.ok(req1Msgs.some(m => m.role === 'assistant' && textOf(m) === 'T1_DONE'))
 
-  // New search in Turn 2 continues monotonic handle numbering from S7 (after S1-S3 and S4-S6).
+  // Turn 2 step 2 sees unadmitted p2s cleared in place and p3 continuing monotonic handles from S7.
   const req2Msgs = h2.adapter.requests[1].messages
+  const p2sOnT2S2 = req2Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p2s')
   const p3 = req2Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p3')
-  assert.ok(p3)
+  assert.ok(p2sOnT2S2 && p3)
+  assert.equal(textOf(p2sOnT2S2), CLEARED_RESULT_TEXT)
   assert.match(textOf(p3), /<temporary_result handles="S7, S8, S9">/)
 
   // p1 was replaced exactly once across the entire persisted + resumed log.

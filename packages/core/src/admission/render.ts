@@ -123,7 +123,7 @@ export function renderTemporaryResult(options: {
 
   const body = renderedBody ?? fallbackBody
   const openTag = `<temporary_result handles="${options.handles.join(', ')}">`
-  const reminder = `[Temporary: call ${ADMIT_MATERIALS_TOOL_NAME} with useful handles from ${options.handles.join(', ')} (or []).]`
+  const reminder = `[Temporary handles: ${options.handles.join(', ')}. Call ${ADMIT_MATERIALS_TOOL_NAME} in parallel if issuing more research calls.]`
   const footerParts = ['</temporary_result>']
   if (budgetLine !== undefined) footerParts.push(budgetLine)
   footerParts.push(reminder)

@@ -36,7 +36,7 @@ Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `export
 
 - 常驻注册 `admit_materials({ handles })` 工具，其回执原样保留，仅在 `meta` 中记录 `{ admitted, ignored }`。
 - 对成功且存在可用条目的 `web_search` / `web_read` 结果包裹 `<temporary_result>` 并分配会话内单调递增的临时 handle（`S1, S2, ...`）；报错结果（`isError: true`）、空搜索或抓页失败（`meta.error`）保持原样，不包裹也不替换。
-- 保持紧邻上一步（`step - 1`）为活跃窗口；在 `agent/pre-step` 中对过期步骤（`turn < curTurn || step <= curStep - 2`）的每条受管 `tool/result` 通过单节点 `surfaceOp: replace` 批量原子替换：命中准入 handle 的条目替换为 `<retained_materials>`（剥离临时 handle 与旧预算尾注），未命中的替换为 `[Cleared: temporary result was not retained.]`。
+- 保持 1-step 活跃窗口：同 turn 内保留紧邻上一步（`step - 1`），跨 turn 时将上一 turn 尾步延续至新 turn 的第 1 步（模型可在看到新追问后再决定是否准入，无需在答完前多跑一步纯 `admit_materials`）；在 `agent/pre-step` 中对其余过期步骤的每条受管 `tool/result` 通过单节点 `surfaceOp: replace` 批量原子替换：命中准入 handle 的条目替换为 `<retained_materials>`（剥离临时 handle 与旧预算尾注），未命中的替换为 `[Cleared: temporary result was not retained.]`。
 - 配置项：`maxDirectChars`（默认 `100_000`），控制 direct 模式准入正文的字符上限。
 
 ## Web Providers
