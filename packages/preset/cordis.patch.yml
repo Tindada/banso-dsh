@@ -40,5 +40,5 @@
               searchTimeoutMs: 60000
           - id: banso-materials
             name: banso-dsh-core/materials
-          - id: banso-context-admission-handles
-            name: banso-dsh-core/admission-handles
+          - id: banso-context-admission
+            name: banso-dsh-core/admission

@@ -6,8 +6,7 @@ Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `export
 | --- | --- |
 | `banso-dsh-core/prompt` | 研究规则、宿主提示词过滤与每轮固定 UTC 参考时间 |
 | `banso-dsh-core/materials` | `web_read` 工具、原生搜索包装、禁用原生 `web_fetch`、研究预算与 URL 正文缓存 |
-| `banso-dsh-core/admission` | step 级上下文准入共享底座（库函数，供准入策略调用） |
-| `banso-dsh-core/admission-handles` | 基于临时 handle 的两区上下文准入策略（`admit_materials`） |
+| `banso-dsh-core/admission` | 基于临时 handle 的两区上下文准入与单节点 `tool/result` 原地替换（`admit_materials`） |
 | `banso-dsh-core/web-fetch-jina` | Jina Reader 网页抓取 provider（ID: `jina`） |
 | `banso-dsh-core/web-fetch-fallback` | DeepSeek Fetch 优先、Jina Reader 回退的组合抓取 provider（ID: `fallback`） |
 | `banso-dsh-core/web-search-tavily` | Tavily 搜索 provider（ID: `tavily`） |
@@ -31,14 +30,14 @@ Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `export
   - `mode: "extract"`：必须提供非空 `focus`，调用提取模型（默认沿用主模型，可通过 `provider`/`model` 成对指定）提取证据；输入受 `maxInputBytes`（默认 `200_000`）和 `maxOutputTokens`（默认 `4_096`）限制，超时默认 `timeoutMs = 120_000`。
 - **共享研究预算（`researchBudget`）**：默认每 turn 15 次（`web_search` 与 `web_read` 共享，失败与取消同样计数，新 turn 重置；设为 `false` 可关闭，设为 `0` 隐藏研究工具）。
 
-## `banso-dsh-core/admission` 与 `banso-dsh-core/admission-handles`
+## `banso-dsh-core/admission`
 
-- **`admission`（共享底座）**：通过 host-only `SessionProjection` 跟踪未折叠的研究 step，保持紧邻上一步（`step - 1`）的原始工具结果处于活跃窗口；在 `agent/pre-step` 将过期 step（`turn < curTurn || step <= curStep - 2`）就地替换（`surfaceOp: replace`）为单条 `user/message`（来源标记为 `kind: 'banso-context-admission'`），保持历史前缀 append-only 以利 KV Cache 复用。
-- **`admission-handles`（handle 两区准入策略）**：
-  - 常驻注册 `admit_materials({ handles })` 工具。
-  - 在 `<temporary_result>` 中为紧邻上一步的搜索来源和 `web_read` 结果分配会话内单调递增的临时 handle（`S1, S2, ...`），准入折叠至 `<retained_materials>` 时剥离 handle。
-  - 宽容忽略不在当前活跃步中的 handle；显式传 `[]` 折叠为空 `user/message`；未调用或准入失败时写入简短回退提示。
-  - 配置项：`maxDirectChars`（默认 `100_000`），控制 direct 模式准入正文的字符上限。
+基于单一 host-only `SessionProjection` 实现的两区上下文准入插件，在保留 `assistant/message`（含思考过程与工具调用）的前提下对过期 `web_search` / `web_read` 的 `tool/result` 执行单节点原地替换：
+
+- 常驻注册 `admit_materials({ handles })` 工具，其回执原样保留，仅在 `meta` 中记录 `{ admitted, ignored }`。
+- 对成功且存在可用条目的 `web_search` / `web_read` 结果包裹 `<temporary_result>` 并分配会话内单调递增的临时 handle（`S1, S2, ...`）；报错结果（`isError: true`）、空搜索或抓页失败（`meta.error`）保持原样，不包裹也不替换。
+- 保持紧邻上一步（`step - 1`）为活跃窗口；在 `agent/pre-step` 中对过期步骤（`turn < curTurn || step <= curStep - 2`）的每条受管 `tool/result` 通过单节点 `surfaceOp: replace` 批量原子替换：命中准入 handle 的条目替换为 `<retained_materials>`（剥离临时 handle 与旧预算尾注），未命中的替换为 `[Cleared: temporary result was not retained.]`。
+- 配置项：`maxDirectChars`（默认 `100_000`），控制 direct 模式准入正文的字符上限。
 
 ## Web Providers
 

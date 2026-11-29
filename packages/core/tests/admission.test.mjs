@@ -1,22 +1,30 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import Agents from '@deepseek-ai/dsh-agent'
 import Loop from '@deepseek-ai/dsh-agent-loop'
-import Llm, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import Llm, { LlmAdapter, createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek'
 import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
-import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
+import Tools from '@deepseek-ai/dsh-tools'
 import * as ToolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
-import { formatUnadmittedFallback, registerContextAdmission } from '../lib/admission/base/index.js'
+import * as WebTools from '@deepseek-ai/dsh-tool-web'
+import Web from '@deepseek-ai/dsh-web'
+import * as Admission from '../lib/admission/index.js'
+import {
+  ADMIT_MATERIALS_TOOL_NAME,
+  CLEARED_RESULT_TEXT,
+  admissionProjection,
+} from '../lib/admission/index.js'
+import * as Materials from '../lib/materials/index.js'
 
 const textOf = message => message.content
   .filter(block => block.type === 'text')
@@ -42,22 +50,24 @@ class ScriptedAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+      reasoning: { efforts: [{ id: 'off', name: 'Off' }] },
     }
   }
 
   async *stream(request) {
+    if (request.system !== undefined) {
+      const text = 'Extracted fact: revenue rose 20%.'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     this.requests.push(structuredClone(request))
     const next = this.#steps.shift()
-    if (next === undefined) throw new Error(`Unexpected extra LLM request #${this.requests.length}`)
+    if (next === undefined) throw new Error(`Unexpected LLM request #${this.requests.length}`)
 
     let index = 0
-    if (next.reasoning !== undefined) {
-      yield { type: 'block-start', index, blockType: 'reasoning' }
-      yield { type: 'reasoning-delta', index, text: next.reasoning }
-      yield { type: 'block-end', index, block: { type: 'reasoning', text: next.reasoning } }
-      index++
-    }
     if (next.text !== undefined) {
       yield { type: 'block-start', index, blockType: 'text' }
       yield { type: 'text-delta', index, text: next.text }
@@ -79,71 +89,16 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-const mockStrategy = {
-  id: 'mock-strategy',
-  isAdmissionTool: name => name === 'mock_admit',
-}
-
-function registerMockTools(ctx, toolImpls = {}) {
-  const textOutput = {
-    schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: { text: { type: 'string', required: true } },
-    },
-    render: (_args, value) => [{ type: 'text', text: value.text }],
-    presentationMeta: (_args, value) => value,
-  }
-
-  ctx.tools.register(defineTool({
-    name: 'web_search',
-    description: 'Mock web search',
-    parameters: { q: { type: 'string' } },
-    async execute(input) {
-      if (toolImpls.web_search) return toolImpls.web_search(input)
-      return { text: `RAW_SEARCH:${input.q ?? ''}` }
-    },
-    output: textOutput,
-  }))
-  ctx.tools.register(defineTool({
-    name: 'web_read',
-    description: 'Mock web read',
-    parameters: { url: { type: 'string' } },
-    async execute(input) {
-      if (toolImpls.web_read) return toolImpls.web_read(input)
-      return { text: `RAW_READ:${input.url ?? ''}` }
-    },
-    output: textOutput,
-  }))
-  const admitOutput = {
-    schema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        text: { type: 'string', required: true },
-        foldedText: { type: 'string' },
-      },
-    },
-    render: (_args, value) => [{ type: 'text', text: value.text }],
-    presentationMeta: (_args, value) => value,
-  }
-
-  ctx.tools.register(defineTool({
-    name: 'mock_admit',
-    description: 'Mock admission tool',
-    parameters: { note: { type: 'string' }, fail: { type: 'boolean' } },
-    async execute(input) {
-      if (input.fail === true) throw new Error('Invalid admission payload')
-      return {
-        text: 'Admitted.',
-        ...(typeof input.note === 'string' ? { foldedText: input.note } : {}),
-      }
-    },
-    output: admitOutput,
-  }))
-}
-
-async function setupHarness(t, { steps, root, toolImpls = {} }) {
+async function setup(t, {
+  steps = [],
+  root,
+  sessionId = SessionId('admission-test'),
+  createAgent = true,
+  researchBudget = 15,
+  maxDirectChars = 100_000,
+  searchHandler,
+  fetchHandler,
+} = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const errors = []
@@ -156,236 +111,440 @@ async function setupHarness(t, { steps, root, toolImpls = {} }) {
     await ctx.plugin(Jsonl, { root, compression: 'none' })
   }
   await ctx.plugin(Loop, { agents: [] })
+  await ctx.plugin(Web, { searchProvider: 'fixture', fetchProvider: 'fixture' })
+  ctx.web.registerSearchProvider({
+    id: 'fixture',
+    available: () => true,
+    async search(request) {
+      if (searchHandler !== undefined) return searchHandler(request)
+      return {
+        sources: [
+          { url: 'https://example.com/a', title: 'Alpha', snippet: 'Alpha snippet' },
+          { url: 'https://example.com/b', title: 'Beta', snippet: 'Beta snippet' },
+          { url: 'https://example.com/c', title: 'Gamma', snippet: 'Gamma snippet' },
+        ],
+        truncated: false,
+      }
+    },
+  })
+  ctx.web.registerFetchProvider({
+    id: 'fixture',
+    available: () => true,
+    async fetch(request) {
+      if (fetchHandler !== undefined) return fetchHandler(request)
+      return {
+        url: `${request.url}/final`,
+        statusCode: 200,
+        body: { kind: 'html', content: `<h1>Page</h1><p>BODY FOR ${request.url}</p>` },
+        truncated: false,
+      }
+    },
+  })
+  await ctx.plugin(WebTools, { fetch: false })
+  await ctx.plugin(Materials, { researchBudget, maxDirectChars })
+  await ctx.plugin(Admission, { maxDirectChars })
 
-  registerMockTools(ctx, toolImpls)
-
-  const getActiveStep = await registerContextAdmission(ctx, mockStrategy)
   const adapter = new ScriptedAdapter(steps)
   ctx.llm.registerAdapter(['mock'], adapter)
-
-  return { ctx, adapter, errors, getActiveStep }
+  if (!createAgent) {
+    return { ctx, adapter, errors }
+  }
+  const { agent } = await ctx.agents.create({
+    sessionId,
+    agentOptions: { provider: 'mock', model: 'scripted' },
+  })
+  const runTurn = async text => {
+    agent.followup(userText(text))
+    await agent.whenIdle()
+  }
+  return { ctx, agent, session: agent.session, adapter, errors, runTurn }
 }
 
-test('slides 1-step active window and keeps fixed context prefix strictly append-only', async t => {
-  const h = await setupHarness(t, {
+test('replaces expired search and read tool results in place while preserving assistant messages, cached URL reuse, and admit receipts', async t => {
+  const { session, adapter, errors, runTurn } = await setup(t, {
     steps: [
-      { reasoning: 'THINK_1', calls: [{ id: 'c1', name: 'web_search', args: { q: 'topic-1' } }] },
       {
-        reasoning: 'THINK_2',
+        text: 'Step 1 thinking: let us search first.',
+        calls: [{ id: 'c1', name: 'web_search', args: { queries: ['alpha beta'] } }],
+      },
+      {
+        text: 'Step 2 thinking: admit S2 and read Beta.',
         calls: [
-          { id: 'c2-admit', name: 'mock_admit', args: { note: 'ADMITTED_1' } },
-          { id: 'c2-read', name: 'web_read', args: { url: 'https://example.com/1' } },
+          { id: 'c2', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S2'] } },
+          { id: 'c3', name: 'web_read', args: { url: 'https://example.com/b', mode: 'direct' } },
         ],
       },
       {
-        reasoning: 'THINK_3',
+        text: 'Step 3 thinking: admit S4, ignore S999, and reuse cached Beta via anchor URL.',
         calls: [
-          { id: 'c3-admit', name: 'mock_admit', args: { note: 'ADMITTED_2' } },
-          { id: 'c3-search', name: 'web_search', args: { q: 'topic-3' } },
+          { id: 'c4', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S4', 'S999'] } },
+          { id: 'c5', name: 'web_read', args: { url: 'https://example.com/b#section', mode: 'direct' } },
         ],
       },
-      { text: 'FINAL_ANSWER' },
+      {
+        text: 'Step 4 thinking: admit cached read S5 and run one more search to discard explicitly.',
+        calls: [
+          { id: 'c6', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S5'] } },
+          { id: 'c7', name: 'web_search', args: { queries: ['discard me'] } },
+        ],
+      },
+      {
+        text: 'Step 5 thinking: explicitly pass [] to discard S6-S8.',
+        calls: [{ id: 'c8', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: [] } }],
+      },
+      { text: 'Final answer.' },
     ],
   })
 
-  const { agent } = await h.ctx.agents.create({ sessionId: SessionId('slide-1'), agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent.followup(userText('What happened?'))
-  await agent.whenIdle()
+  await runTurn('Find facts about Beta')
+  assert.deepEqual(errors, [])
+  assert.equal(adapter.requests.length, 6)
 
-  assert.deepEqual(h.errors, [])
-  assert.equal(h.adapter.requests.length, 4)
+  // admit_materials stays present in tool list across every step for stable KV Cache tool headers.
+  for (const req of adapter.requests) {
+    assert.ok(req.tools.some(tool => tool.name === ADMIT_MATERIALS_TOOL_NAME))
+  }
 
-  // Step 2 still sees raw Step 1 (active window = 1 step).
-  const req2 = h.adapter.requests[1].messages
-  assert.ok(req2.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'reasoning' && b.text === 'THINK_1')))
-  assert.ok(req2.some(m => m.role === 'tool' && textOf(m).includes('RAW_SEARCH:topic-1')))
+  // Step 2 sees step 1's temporary search result with handles and budget footer.
+  const req2Tool = adapter.requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === 'c1')
+  assert.ok(req2Tool)
+  const req2Text = textOf(req2Tool)
+  assert.match(req2Text, /<temporary_result handles="S1, S2, S3">/)
+  assert.match(req2Text, /Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
 
-  // Step 3 folds Step 1 into ADMITTED_1 and keeps Step 2 active.
-  const req3 = h.adapter.requests[2].messages
-  assert.ok(!req3.some(m => m.role === 'tool' && textOf(m).includes('RAW_SEARCH:topic-1')))
-  assert.ok(!req3.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'reasoning' && b.text === 'THINK_1')))
-  assert.ok(req3.some(m => m.role === 'user' && m.source.kind === 'banso-context-admission' && textOf(m) === 'ADMITTED_1'))
-  assert.ok(req3.some(m => m.role === 'tool' && textOf(m).includes('RAW_READ:https://example.com/1')))
+  // Step 3 sees step 1's assistant message preserved and c1 replaced in place with only Beta (no handles, no budget).
+  const req3Msgs = adapter.requests[2].messages
+  const step1Assistant = req3Msgs.find(m => m.role === 'assistant' && textOf(m).includes('Step 1 thinking'))
+  assert.ok(step1Assistant, 'step 1 assistant message must stay in surface')
+  const req3C1 = req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c1')
+  assert.ok(req3C1)
+  const req3C1Text = textOf(req3C1)
+  assert.match(req3C1Text, /<retained_materials>/)
+  assert.match(req3C1Text, /https:\/\/example\.com\/b/)
+  assert.doesNotMatch(req3C1Text, /https:\/\/example\.com\/a/)
+  assert.doesNotMatch(req3C1Text, /Material: S2/)
+  assert.doesNotMatch(req3C1Text, /Research budget:/)
 
-  // Step 4 folds Step 2 into ADMITTED_2; prefix up through ADMITTED_1 is byte-identical to Step 3.
-  const req4 = h.adapter.requests[3].messages
-  const admittedIdx3 = req3.findIndex(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
-  assert.ok(admittedIdx3 >= 0)
-  assert.deepEqual(req4.slice(0, admittedIdx3 + 1), req3.slice(0, admittedIdx3 + 1))
+  // Step 2's admit_materials receipt stays untouched and step 2's web_read is still in the active temporary window.
+  const req3C2 = req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c2')
+  assert.ok(req3C2)
+  assert.match(textOf(req3C2), /Admitted to <retained_materials>: S2\./)
+  const req3C3 = req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c3')
+  assert.ok(req3C3)
+  assert.match(textOf(req3C3), /<temporary_result handles="S4">/)
 
-  const admittedMsgs4 = req4.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
-  assert.deepEqual(admittedMsgs4.map(textOf), ['ADMITTED_1', 'ADMITTED_2'])
-  assert.equal(admittedMsgs4[0].source.strategyId, 'mock-strategy')
-  assert.equal(admittedMsgs4[0].source.admissionCallSeqs.length, 1)
-  assert.equal(admittedMsgs4[1].source.admissionCallSeqs.length, 1)
+  // Step 4 sees c3 replaced in place with retained body, c4 receipt intact, and c5 reusing saved page.
+  const req4Msgs = adapter.requests[3].messages
+  const req4C3 = req4Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c3')
+  assert.ok(req4C3)
+  const req4C3Text = textOf(req4C3)
+  assert.match(req4C3Text, /<retained_materials>/)
+  assert.match(req4C3Text, /BODY FOR https:\/\/example\.com\/b/)
+  assert.doesNotMatch(req4C3Text, /Material: S4/)
+  assert.doesNotMatch(req4C3Text, /Research budget:/)
 
-  // Reader exposes latest active managed step.
-  const active = h.getActiveStep(agent.session)
-  assert.ok(active)
-  assert.equal(active.turn, 1)
-  assert.equal(active.step, 3)
-  assert.deepEqual(active.managedResults.map(r => r.name), ['web_search'])
+  const req4C4 = req4Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c4')
+  assert.ok(req4C4)
+  assert.match(textOf(req4C4), /Admitted to <retained_materials>: S4\./)
+  assert.match(textOf(req4C4), /Ignored.*S999/)
+
+  const req4C5 = req4Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c5')
+  assert.ok(req4C5)
+  assert.match(textOf(req4C5), /<temporary_result handles="S5">/)
+  assert.match(textOf(req4C5), /Saved page reused\./)
+
+  // Step 5 sees cached URL reuse (c5) replaced in place using body restored from materials cache.
+  const req5C5 = adapter.requests[4].messages.find(m => m.role === 'tool' && m.toolCallId === 'c5')
+  assert.ok(req5C5)
+  assert.match(textOf(req5C5), /<retained_materials>/)
+  assert.match(textOf(req5C5), /BODY FOR https:\/\/example\.com\/b/)
+  assert.doesNotMatch(textOf(req5C5), /Saved page reused\./)
+
+  // Step 6 sees explicitly discarded search (c7, handles: []) replaced in place with CLEARED_RESULT_TEXT.
+  const req6C7 = adapter.requests[5].messages.find(m => m.role === 'tool' && m.toolCallId === 'c7')
+  assert.ok(req6C7)
+  assert.equal(textOf(req6C7), CLEARED_RESULT_TEXT)
+
+  // Verify admit_materials meta stores only { admitted, ignored } without redundant foldedText.
+  const admitEvents = session.snapshotEvents().filter(
+    ev => ev.type === 'tool/result' && ev.surfaceOp === 'append' && ['c2', 'c4', 'c8'].includes(ev.data.message.toolCallId),
+  )
+  assert.equal(admitEvents.length, 3)
+  assert.deepEqual(admitEvents[0].data.meta, { admitted: ['S2'], ignored: [] })
+  assert.deepEqual(admitEvents[1].data.meta, { admitted: ['S4'], ignored: ['S999'] })
+  assert.deepEqual(admitEvents[2].data.meta, { admitted: [], ignored: [] })
 })
 
-test('explicit empty admission writes empty user/message with admission provenance', async t => {
-  const h = await setupHarness(t, {
-    steps: [
-      { calls: [{ id: 'c1', name: 'web_search', args: { q: 'noise' } }] },
-      {
-        calls: [
-          { id: 'c2-admit', name: 'mock_admit', args: { note: '' } },
-          { id: 'c2-search', name: 'web_search', args: { q: 'real' } },
+test('replaces parallel tool calls in one step independently regardless of completion order', async t => {
+  const { adapter, errors, runTurn } = await setup(t, {
+    searchHandler: async request => {
+      if (request.query === 'first') {
+        // Delay first search so second search completes out of order.
+        await new Promise(resolve => setTimeout(resolve, 25))
+        return {
+          sources: [
+            { url: 'https://one.example/1', title: 'One-1', snippet: 'First query hit 1' },
+            { url: 'https://one.example/2', title: 'One-2', snippet: 'First query hit 2' },
+          ],
+          truncated: false,
+        }
+      }
+      return {
+        sources: [
+          { url: 'https://two.example/1', title: 'Two-1', snippet: 'Second query hit 1' },
+          { url: 'https://two.example/2', title: 'Two-2', snippet: 'Second query hit 2' },
         ],
-      },
-      { text: 'DONE' },
-    ],
-  })
-
-  const { agent } = await h.ctx.agents.create({ sessionId: SessionId('empty-admit'), agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent.followup(userText('Check'))
-  await agent.whenIdle()
-
-  assert.deepEqual(h.errors, [])
-  const req3 = h.adapter.requests[2].messages
-  const replacement = req3.find(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
-  assert.ok(replacement)
-  assert.deepEqual(replacement.content, [])
-  assert.equal(replacement.source.admissionCallSeqs.length, 1)
-})
-
-test('missed admission and failed admission tool call both trigger default fallback notices', async t => {
-  const h = await setupHarness(t, {
-    steps: [
-      { calls: [{ id: 'c1', name: 'web_search', args: { q: 's1' } }] },
-      // Step 2 forgets to call mock_admit -> fallback notice for Step 1.
-      { calls: [{ id: 'c2', name: 'web_read', args: { url: 'https://example.com/2' } }] },
-      // Step 3 calls mock_admit with fail: true -> admission fails -> fallback notice for Step 2.
-      {
-        calls: [
-          { id: 'c3-admit', name: 'mock_admit', args: { fail: true } },
-          { id: 'c3-search', name: 'web_search', args: { q: 's3' } },
-        ],
-      },
-      { text: 'DONE' },
-    ],
-  })
-
-  const { agent } = await h.ctx.agents.create({ sessionId: SessionId('fallback-cases'), agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent.followup(userText('Run'))
-  await agent.whenIdle()
-
-  assert.deepEqual(h.errors, [])
-
-  const req4 = h.adapter.requests[3].messages
-  const replacements = req4.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
-  assert.equal(replacements.length, 2)
-  assert.equal(textOf(replacements[0]), formatUnadmittedFallback(1, 1))
-  assert.deepEqual(replacements[0].source.admissionCallSeqs, [])
-  assert.equal(textOf(replacements[1]), formatUnadmittedFallback(1, 2))
-  assert.equal(replacements[1].source.admissionCallSeqs.length, 1)
-})
-
-test('errored research step still enters normal admission flow without special-casing', async t => {
-  const h = await setupHarness(t, {
-    toolImpls: {
-      web_read: async () => { throw new Error('HTTP 403 Forbidden') },
+        truncated: false,
+      }
     },
     steps: [
-      { calls: [{ id: 'c1', name: 'web_read', args: { url: 'https://blocked.example' } }] },
       {
+        text: 'Step 1: parallel searches and read.',
         calls: [
-          { id: 'c2-admit', name: 'mock_admit', args: { note: 'BLOCKED_403_RECORDED' } },
-          { id: 'c2-search', name: 'web_search', args: { q: 'alternative' } },
+          { id: 's1', name: 'web_search', args: { queries: ['first'] } },
+          { id: 's2', name: 'web_search', args: { queries: ['second'] } },
+          { id: 'r1', name: 'web_read', args: { url: 'https://example.com/report', mode: 'extract', focus: 'revenue' } },
         ],
       },
-      { text: 'DONE' },
+      {
+        text: 'Step 2: admit S1 from first search and S5 from read; discard all of second search.',
+        calls: [{ id: 'a1', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1', 'S5'] } }],
+      },
+      { text: 'Done.' },
     ],
   })
 
-  const { agent } = await h.ctx.agents.create({ sessionId: SessionId('error-step'), agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent.followup(userText('Read blocked page'))
-  await agent.whenIdle()
+  await runTurn('Check parallel results')
+  assert.deepEqual(errors, [])
 
-  assert.deepEqual(h.errors, [])
-  const req3 = h.adapter.requests[2].messages
-  const replacement = req3.find(m => m.role === 'user' && m.source.kind === 'banso-context-admission')
-  assert.ok(replacement)
-  assert.equal(textOf(replacement), 'BLOCKED_403_RECORDED')
+  const req3Msgs = adapter.requests[2].messages
+  const s1Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 's1'))
+  const s2Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 's2'))
+  const r1Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'r1'))
+
+  assert.match(s1Text, /<retained_materials>/)
+  assert.match(s1Text, /https:\/\/one\.example\/1/)
+  assert.doesNotMatch(s1Text, /https:\/\/one\.example\/2/)
+  assert.doesNotMatch(s1Text, /https:\/\/two\.example/)
+
+  assert.equal(s2Text, CLEARED_RESULT_TEXT)
+
+  assert.match(r1Text, /<retained_materials>/)
+  assert.match(r1Text, /Extracted fact: revenue rose 20%\./)
 })
 
-test('multi-turn folds trailing research step on next turn pre-step while preserving final answer', async t => {
-  const h = await setupHarness(t, {
+test('leaves empty search, failed fetch, and tool errors untouched without temporary tags or replacement', async t => {
+  const { adapter, errors, runTurn } = await setup(t, {
+    searchHandler: async () => ({ sources: [], truncated: false }),
+    fetchHandler: async () => {
+      throw new Error('404 Not Found')
+    },
     steps: [
-      // Turn 1: Step 1 search -> Step 2 direct final answer (no admission step).
-      { calls: [{ id: 'c1', name: 'web_search', args: { q: 't1' } }] },
-      { text: 'TURN_1_ANSWER' },
-      // Turn 2: Step 1 direct answer.
-      { text: 'TURN_2_ANSWER' },
+      {
+        text: 'Step 1: empty search, failing fetch, and invalid read args.',
+        calls: [
+          { id: 'empty_s', name: 'web_search', args: { queries: ['nothing'] } },
+          { id: 'fail_r', name: 'web_read', args: { url: 'https://example.com/missing', mode: 'direct' } },
+          { id: 'err_r', name: 'web_read', args: { url: 'ftp://invalid.example', mode: 'direct' } },
+        ],
+      },
+      {
+        text: 'Step 2: follow up without admission.',
+        calls: [{ id: 'noop_a', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: [] } }],
+      },
+      { text: 'Final.' },
     ],
   })
 
-  const { agent } = await h.ctx.agents.create({ sessionId: SessionId('multi-turn'), agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent.followup(userText('First question'))
-  await agent.whenIdle()
+  await runTurn('Handle failures cleanly')
+  assert.deepEqual(errors, [])
 
-  // Single turn finished: no folding happened before Turn 2 starts.
-  assert.equal(
-    agent.session.deriveMessages().some(m => m.role === 'user' && m.source.kind === 'banso-context-admission'),
-    false,
-  )
+  // Step 2: none of the three results should be wrapped in <temporary_result>.
+  for (const callId of ['empty_s', 'fail_r', 'err_r']) {
+    const req2Msg = adapter.requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === callId)
+    assert.ok(req2Msg, `step 2 should include ${callId}`)
+    assert.doesNotMatch(textOf(req2Msg), /<temporary_result/)
+  }
 
-  agent.followup(userText('Follow-up question'))
-  await agent.whenIdle()
-
-  assert.deepEqual(h.errors, [])
-  const reqTurn2 = h.adapter.requests[2].messages
-  assert.ok(!reqTurn2.some(m => m.role === 'tool' && textOf(m).includes('RAW_SEARCH:t1')))
-  assert.ok(reqTurn2.some(m => m.role === 'user' && m.source.kind === 'banso-context-admission'))
-  assert.ok(reqTurn2.some(m => m.role === 'assistant' && textOf(m) === 'TURN_1_ANSWER'))
-  assert.ok(reqTurn2.some(m => m.role === 'user' && textOf(m) === 'Follow-up question'))
+  // Step 3: none of the three results should be replaced with CLEARED_RESULT_TEXT.
+  for (const callId of ['empty_s', 'fail_r', 'err_r']) {
+    const req2Msg = adapter.requests[1].messages.find(m => m.role === 'tool' && m.toolCallId === callId)
+    const req3Msg = adapter.requests[2].messages.find(m => m.role === 'tool' && m.toolCallId === callId)
+    assert.ok(req3Msg, `step 3 should include ${callId}`)
+    assert.equal(textOf(req3Msg), textOf(req2Msg))
+    assert.notEqual(textOf(req3Msg), CLEARED_RESULT_TEXT)
+  }
 })
 
-test('JSONL persistence reload preserves folded state without double-folding', async t => {
+test('clears unadmitted results across turns and unions multiple admit_materials calls in one step', async t => {
+  const { adapter, errors, runTurn } = await setup(t, {
+    steps: [
+      // Turn 1: search then answer directly without calling admit_materials.
+      {
+        text: 'Turn 1 step 1 search.',
+        calls: [{ id: 't1_s1', name: 'web_search', args: { queries: ['turn1'] } }],
+      },
+      { text: 'Turn 1 answer.' },
+      // Turn 2: search, then call admit_materials twice in parallel in step 2.
+      {
+        text: 'Turn 2 step 1 search.',
+        calls: [{ id: 't2_s1', name: 'web_search', args: { queries: ['turn2'] } }],
+      },
+      {
+        text: 'Turn 2 step 2 double admit.',
+        calls: [
+          { id: 't2_a1', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S4'] } },
+          { id: 't2_a2', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S6'] } },
+        ],
+      },
+      { text: 'Turn 2 answer.' },
+    ],
+  })
+
+  await runTurn('Turn 1 question')
+  await runTurn('Turn 2 question')
+  assert.deepEqual(errors, [])
+
+  // Turn 2 step 1 request should see Turn 1's unadmitted search cleared in place.
+  const turn2Req1 = adapter.requests[2].messages
+  const t1Search = turn2Req1.find(m => m.role === 'tool' && m.toolCallId === 't1_s1')
+  assert.ok(t1Search)
+  assert.equal(textOf(t1Search), CLEARED_RESULT_TEXT)
+  assert.ok(turn2Req1.find(m => m.role === 'assistant' && textOf(m).includes('Turn 1 step 1 search.')))
+
+  // Turn 2 step 3 request should see both S4 (Alpha) and S6 (Gamma) retained, excluding S5 (Beta).
+  const turn2Req3 = adapter.requests[4].messages
+  const t2Search = turn2Req3.find(m => m.role === 'tool' && m.toolCallId === 't2_s1')
+  assert.ok(t2Search)
+  const t2Text = textOf(t2Search)
+  assert.match(t2Text, /<retained_materials>/)
+  assert.match(t2Text, /https:\/\/example\.com\/a/)
+  assert.match(t2Text, /https:\/\/example\.com\/c/)
+  assert.doesNotMatch(t2Text, /https:\/\/example\.com\/b/)
+})
+
+test('safely skips nodes already replaced externally and keeps projection state schema-valid', async t => {
+  const { ctx, session, errors, runTurn } = await setup(t, {
+    steps: [
+      {
+        text: 'Step 1 search.',
+        calls: [{ id: 'ext1', name: 'web_search', args: { queries: ['external replace'] } }],
+      },
+      {
+        text: 'Step 2 admit.',
+        calls: [{ id: 'ext_a', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1'] } }],
+      },
+      { text: 'Done.' },
+    ],
+  })
+
+  // Intercept after step 2 finishes (just before step 3 pre-step) by externally replacing ext1.
+  let replacedExternally = false
+  ctx.on('agent/pre-step', async ({ step }, next) => {
+    if (step === 3 && !replacedExternally) {
+      replacedExternally = true
+      const ev = session.snapshotEvents().find(
+        e => e.type === 'tool/result' && e.surfaceOp === 'append' && e.data.message.toolCallId === 'ext1',
+      )
+      assert.ok(ev)
+      session.append('tool/result', {
+        ...ev.data,
+        message: freezeMessage({
+          ...ev.data.message,
+          content: [{ type: 'text', text: '[Externally pruned]' }],
+        }),
+      }, {
+        surfaceOp: { op: 'replace', startSeq: ev.seq, endSeq: ev.seq },
+        sourceEventSeqs: [ev.seq],
+      })
+    }
+    return next()
+  }, { prepend: true })
+
+  await runTurn('External compaction coexistence')
+  assert.deepEqual(errors, [])
+
+  const finalExt1 = session.deriveMessages().find(m => m.role === 'tool' && m.toolCallId === 'ext1')
+  assert.ok(finalExt1)
+  assert.equal(textOf(finalExt1), '[Externally pruned]')
+
+  // Verify projection state conforms to its zod schema and has no leftover pending steps.
+  const handle = await ctx.sessionProjections.register(admissionProjection)
+  const finalState = handle.stateOf(session)
+  assert.doesNotThrow(() => admissionProjection.stateSchema.parse(finalState))
+  assert.deepEqual(finalState.steps, [])
+})
+
+test('JSONL persistence reload preserves replaced results without double-folding and keeps handles monotonic', async t => {
   const root = await mkdtemp(join(tmpdir(), 'banso-admission-'))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const sessionId = SessionId('persist-1')
-  const h1 = await setupHarness(t, {
+  const h1 = await setup(t, {
     root,
+    sessionId,
     steps: [
-      { calls: [{ id: 'c1', name: 'web_search', args: { q: 'p1' } }] },
       {
+        text: 'Turn 1 step 1 search.',
+        calls: [{ id: 'p1', name: 'web_search', args: { queries: ['p1'] } }],
+      },
+      {
+        text: 'Turn 1 step 2 admit S1 and search again.',
         calls: [
-          { id: 'c2-admit', name: 'mock_admit', args: { note: 'PERSISTED_NOTE' } },
-          { id: 'c2-search', name: 'web_search', args: { q: 'p2' } },
+          { id: 'p2a', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1'] } },
+          { id: 'p2s', name: 'web_search', args: { queries: ['p2'] } },
         ],
       },
       { text: 'T1_DONE' },
     ],
   })
-  const { agent: agent1 } = await h1.ctx.agents.create({ sessionId, agentOptions: { provider: 'mock', model: 'mock-m' } })
-  agent1.followup(userText('Start'))
-  await agent1.whenIdle()
+  await h1.runTurn('Start')
+  assert.deepEqual(h1.errors, [])
   await h1.ctx.fiber.dispose()
 
-  // Reload session from JSONL in a fresh Context.
-  const h2 = await setupHarness(t, {
+  // Reload session from JSONL in a fresh Context and run Turn 2.
+  const h2 = await setup(t, {
     root,
-    steps: [{ text: 'T2_DONE' }],
+    createAgent: false,
+    steps: [
+      {
+        text: 'Turn 2 step 1 search.',
+        calls: [{ id: 'p3', name: 'web_search', args: { queries: ['p3'] } }],
+      },
+      { text: 'T2_DONE' },
+    ],
   })
-  const { agent: agent2 } = await h2.ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: { provider: 'mock', model: 'mock-m' } })
-
-  // Turn 2 folds Turn 1 Step 2 cleanly without re-folding Step 1 (keeps single PERSISTED_NOTE and T1_DONE).
+  const { agent: agent2 } = await h2.ctx.agents.resume({
+    resumeSessionId: sessionId,
+    agentOptions: { provider: 'mock', model: 'scripted' },
+  })
   agent2.followup(userText('Continue'))
   await agent2.whenIdle()
   assert.deepEqual(h2.errors, [])
-  const req = h2.adapter.requests[0].messages
-  const persistedNotes = req.filter(m => m.role === 'user' && m.source.kind === 'banso-context-admission' && textOf(m) === 'PERSISTED_NOTE')
-  assert.equal(persistedNotes.length, 1)
-  assert.ok(req.some(m => m.role === 'assistant' && textOf(m) === 'T1_DONE'))
+
+  // Turn 2 step 1 sees p1 retained (not double-folded) and p2s cleared in place.
+  const req1Msgs = h2.adapter.requests[0].messages
+  const p1 = req1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p1')
+  const p2s = req1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p2s')
+  assert.ok(p1 && p2s)
+  assert.match(textOf(p1), /<retained_materials>[\s\S]*https:\/\/example\.com\/a/)
+  assert.equal(textOf(p2s), CLEARED_RESULT_TEXT)
+  assert.ok(req1Msgs.some(m => m.role === 'assistant' && textOf(m) === 'T1_DONE'))
+
+  // New search in Turn 2 continues monotonic handle numbering from S7 (after S1-S3 and S4-S6).
+  const req2Msgs = h2.adapter.requests[1].messages
+  const p3 = req2Msgs.find(m => m.role === 'tool' && m.toolCallId === 'p3')
+  assert.ok(p3)
+  assert.match(textOf(p3), /<temporary_result handles="S7, S8, S9">/)
+
+  // p1 was replaced exactly once across the entire persisted + resumed log.
+  const p1Replaces = agent2.session.snapshotEvents().filter(
+    ev => ev.type === 'tool/result' && typeof ev.surfaceOp === 'object' && ev.surfaceOp.op === 'replace' && ev.data.message.toolCallId === 'p1',
+  )
+  assert.equal(p1Replaces.length, 1)
 })
 
-test('DeepSeekAdapter wire serialization passes and preserves monotonic user prefix', async t => {
+test('DeepSeekAdapter wire serialization preserves thinking blocks and pairs in-place replaced tool results', async t => {
   const wireRequests = []
   const sseSteps = [
     // Step 1: thinking + web_search
@@ -395,50 +554,35 @@ test('DeepSeekAdapter wire serialization passes and preserves monotonic user pre
       'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"wire-think-1"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
       'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"w1","name":"web_search","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":\\"one\\"}"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"queries\\":[\\"one\\"]}"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
       'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n',
       'event: message_stop\ndata: {"type":"message_stop"}\n\n',
     ].join(''),
-    // Step 2: admit("WIRE_NOTE_1") + web_read
+    // Step 2: admit S1 + web_read
     [
       'event: message_start\ndata: {"type":"message_start","message":{"id":"m2","usage":{"input_tokens":20,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"w2a","name":"mock_admit","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"note\\":\\"WIRE_NOTE_1\\"}"}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"w2a","name":"admit_materials","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"handles\\":[\\"S1\\"]}"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
       'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"w2b","name":"web_read","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"url\\":\\"https://example.com/w\\"}"}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"url\\":\\"https://example.com/a\\",\\"mode\\":\\"direct\\"}"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
       'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n',
       'event: message_stop\ndata: {"type":"message_stop"}\n\n',
     ].join(''),
-    // Step 3: explicit empty admit + web_search
+    // Step 3: explicit empty admit [] -> clears w2b
     [
       'event: message_start\ndata: {"type":"message_start","message":{"id":"m3","usage":{"input_tokens":15,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"w3a","name":"mock_admit","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"note\\":\\"\\"}"}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"w3a","name":"admit_materials","input":{}}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"handles\\":[]}"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"w3b","name":"web_search","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":\\"three\\"}"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
       'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n',
       'event: message_stop\ndata: {"type":"message_stop"}\n\n',
     ].join(''),
-    // Step 4: admit("WIRE_NOTE_3") + web_search
+    // Step 4: final answer
     [
       'event: message_start\ndata: {"type":"message_start","message":{"id":"m4","usage":{"input_tokens":15,"output_tokens":0}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"w4a","name":"mock_admit","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"note\\":\\"WIRE_NOTE_3\\"}"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"w4b","name":"web_search","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"q\\":\\"four\\"}"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-    ].join(''),
-    // Step 5: final answer
-    [
-      'event: message_start\ndata: {"type":"message_start","message":{"id":"m5","usage":{"input_tokens":15,"output_tokens":0}}}\n\n',
       'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
       'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"WIRE_FINAL"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
@@ -460,18 +604,7 @@ test('DeepSeekAdapter wire serialization passes and preserves monotonic user pre
   t.after(() => server.close())
   const { port } = server.address()
 
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const errors = []
-  ctx.on('agent/error', ({ error }) => errors.push(error))
-  for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, ToolExecutorNative, Agents]) {
-    await ctx.plugin(plugin)
-  }
-  await ctx.plugin(Loop, { agents: [] })
-  registerMockTools(ctx)
-
-  await registerContextAdmission(ctx, mockStrategy)
-
+  const h = await setup(t, { createAgent: false })
   const connection = resolveAdapterOptions({
     baseURL: `http://127.0.0.1:${port}`,
     models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', maxTokens: 4096 }],
@@ -482,26 +615,29 @@ test('DeepSeekAdapter wire serialization passes and preserves monotonic user pre
     resolveUserId: () => 'test-user',
     prepareExtensions: async () => ({ fields: {}, onResponse: () => {} }),
   })
-  ctx.llm.registerAdapter(['deepseek'], adapter)
+  h.ctx.llm.registerAdapter(['deepseek'], adapter)
 
-  const { agent } = await ctx.agents.create({ sessionId: SessionId('wire-1'), agentOptions: { provider: 'deepseek', model: 'deepseek-chat' } })
+  const { agent } = await h.ctx.agents.create({
+    sessionId: SessionId('wire-1'),
+    agentOptions: { provider: 'deepseek', model: 'deepseek-chat' },
+  })
   agent.followup(userText('Wire question'))
   await agent.whenIdle()
 
-  assert.deepEqual(errors, [])
-  assert.equal(wireRequests.length, 5)
+  assert.deepEqual(h.errors, [])
+  assert.equal(wireRequests.length, 4)
 
-  // Step 3 wire messages[0] is merged user: [Wire question, WIRE_NOTE_1]
-  const step3User = wireRequests[2].messages[0]
-  assert.equal(step3User.role, 'user')
-  assert.deepEqual(step3User.content.map(b => b.text), ['Wire question', 'WIRE_NOTE_1'])
+  // Step 4 wire payload preserves Step 1's thinking block, pairs w1 with retained materials, and w2b with cleared text.
+  const step4Msgs = wireRequests[3].messages
+  const step1Assistant = step4Msgs.find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'thinking'))
+  assert.ok(step1Assistant, 'step 1 assistant thinking block must survive in-place replacement')
+  assert.equal(step1Assistant.content.find(b => b.type === 'thinking').thinking, 'wire-think-1')
 
-  // Step 4 folded Step 2 to empty user/message (skipped on wire) -> messages[0] is identical to Step 3!
-  const step4User = wireRequests[3].messages[0]
-  assert.deepEqual(step4User, step3User)
-
-  // Step 5 folded Step 3 to WIRE_NOTE_3 -> messages[0] strictly extends Step 4's prefix!
-  const step5User = wireRequests[4].messages[0]
-  assert.deepEqual(step5User.content.slice(0, step4User.content.length), step4User.content)
-  assert.deepEqual(step5User.content.map(b => b.text), ['Wire question', 'WIRE_NOTE_1', 'WIRE_NOTE_3'])
+  const toolResults = step4Msgs.flatMap(m => (Array.isArray(m.content) ? m.content.filter(b => b.type === 'tool_result') : []))
+  const w1Result = toolResults.find(b => b.tool_use_id === 'w1')
+  const w2bResult = toolResults.find(b => b.tool_use_id === 'w2b')
+  assert.ok(w1Result && w2bResult)
+  assert.match(JSON.stringify(w1Result.content), /<retained_materials>/)
+  assert.match(JSON.stringify(w1Result.content), /https:\/\/example\.com\/a/)
+  assert.match(JSON.stringify(w2bResult.content), /Cleared: temporary result was not retained/)
 })

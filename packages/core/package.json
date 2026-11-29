@@ -22,12 +22,8 @@
       "default": "./lib/materials/index.js"
     },
     "./admission": {
-      "types": "./lib/admission/base/index.d.ts",
-      "default": "./lib/admission/base/index.js"
-    },
-    "./admission-handles": {
-      "types": "./lib/admission/handles/index.d.ts",
-      "default": "./lib/admission/handles/index.js"
+      "types": "./lib/admission/index.d.ts",
+      "default": "./lib/admission/index.js"
     },
     "./web-fetch-jina": {
       "types": "./lib/providers/fetch-jina/index.d.ts",
