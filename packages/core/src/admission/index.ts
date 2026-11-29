@@ -35,14 +35,19 @@ export const Config: z<Config> = z.object({
 })
 
 const ADMISSION_GUIDANCE = [
-  'Context management (two zones):',
-  'Research tool results (web_search, web_read) pass through two zones:',
-  '1. Temporary zone (<temporary_result>): Raw results from the immediately preceding step ONLY, tagged with temporary admission handles (S1, S2, ...). They remain visible for one step and are replaced in place after the next step.',
-  `2. Retained zone (<retained_materials>): Materials admitted via ${ADMIT_MATERIALS_TOOL_NAME}. Admitted items replace their original tool result in place and stay in context permanently; unadmitted results are cleared.`,
+  'Context management:',
+  `Research tool results (web_search, web_read) first appear as <temporary_result> blocks tagged with temporary handles (S1, S2, ...). They remain visible for one step only. After the next step, each <temporary_result> is replaced in place: admitted handles stay as <retained_materials> for all subsequent steps, and the remaining handles are cleared.`,
   '',
-  'Rules:',
-  `- When calling web_search or web_read while <temporary_result> blocks are present, call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in parallel to retain useful items (or [] to discard).`,
-  '- Handles (S1, S2, ...) are temporary internal IDs for ' + ADMIT_MATERIALS_TOOL_NAME + ' only; never include them in user-facing answers.',
+  'What to admit:',
+  '- Admit materials you still need in later steps or the final answer.',
+  '- Do not admit empty extracts ("No relevant evidence found"), blocked/login/empty-shell pages, or off-topic/truncated pages you plan to re-fetch differently.',
+  '- Be selective with web_read(direct): admitting a direct page keeps its full text in every subsequent step. Admit it only when you still need the full table or detailed text; otherwise skip it or re-read with mode="extract".',
+  '',
+  `When to call ${ADMIT_MATERIALS_TOOL_NAME}:`,
+  `- Whenever <temporary_result> blocks are present and you call web_search or web_read, you must call ${ADMIT_MATERIALS_TOOL_NAME}({ handles }) in parallel (use [] to discard). Never call it alone.`,
+  '',
+  'Handle scope:',
+  `- Handles (S1, S2, ...) are temporary internal IDs for ${ADMIT_MATERIALS_TOOL_NAME} only; never include them in user-facing answers.`,
 ].join('\n')
 
 const admitOutputSchema = {
@@ -98,7 +103,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   ctx.tools.register(defineTool({
     name: ADMIT_MATERIALS_TOOL_NAME,
-    description: 'Admit selected handles from the latest <temporary_result> blocks into permanent <retained_materials> (or [] to discard). Call in parallel with your next web_search or web_read calls.',
+    description: 'Admit valuable handles from the latest <temporary_result> blocks into permanent <retained_materials> (or [] to discard).',
     parameters: {
       handles: {
         type: 'array',

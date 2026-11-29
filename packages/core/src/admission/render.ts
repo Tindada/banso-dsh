@@ -123,7 +123,10 @@ export function renderTemporaryResult(options: {
 
   const body = renderedBody ?? fallbackBody
   const openTag = `<temporary_result handles="${options.handles.join(', ')}">`
-  const reminder = `[Temporary handles: ${options.handles.join(', ')}. Call ${ADMIT_MATERIALS_TOOL_NAME} in parallel if issuing more research calls.]`
+  const handleSummary = options.handles.length === 1 && options.toolName === 'web_read'
+    ? `${options.handles[0]} (${body.length.toLocaleString('en-US')} chars)`
+    : options.handles.join(', ')
+  const reminder = `[Temporary handles: ${handleSummary}. Call ${ADMIT_MATERIALS_TOOL_NAME} in parallel if issuing more research calls.]`
   const footerParts = ['</temporary_result>']
   if (budgetLine !== undefined) footerParts.push(budgetLine)
   footerParts.push(reminder)

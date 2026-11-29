@@ -655,3 +655,35 @@ test('DeepSeekAdapter wire serialization preserves thinking blocks and pairs in-
   assert.match(JSON.stringify(w1Result.content), /https:\/\/example\.com\/a/)
   assert.match(JSON.stringify(w2bResult.content), /Cleared: temporary result was not retained/)
 })
+
+test('web_read reminder shows char count while web_search reminder stays plain', async t => {
+  const h = await setup(t, {
+    fetchHandler: async ({ url }) => ({
+      url,
+      statusCode: 200,
+      body: { kind: 'text', content: 'direct page body' },
+      truncated: false,
+    }),
+    steps: [
+      {
+        calls: [
+          { id: 's1', name: 'web_search', args: { queries: ['q'] } },
+          { id: 'd1', name: 'web_read', args: { url: 'https://example.com/page', mode: 'direct' } },
+          { id: 'e1', name: 'web_read', args: { url: 'https://example.com/ext', mode: 'extract', focus: 'fact' } },
+        ],
+      },
+      { text: 'DONE' },
+    ],
+  })
+
+  h.agent.followup(userText('Check reminders'))
+  await h.agent.whenIdle()
+  assert.deepEqual(h.errors, [])
+
+  const req2Msgs = h.adapter.requests[1].messages
+  const byId = id => textOf(req2Msgs.find(m => m.role === 'tool' && m.toolCallId === id))
+
+  assert.match(byId('s1'), /\[Temporary handles: S1, S2, S3\. Call admit_materials in parallel/)
+  assert.match(byId('d1'), /\[Temporary handles: S4 \(\d+ chars\)\. Call admit_materials in parallel/)
+  assert.match(byId('e1'), /\[Temporary handles: S5 \(\d+ chars\)\. Call admit_materials in parallel/)
+})
