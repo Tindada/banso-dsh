@@ -11,7 +11,7 @@ evaluation/bundles/web-baseline/THIRD_PARTY_NOTICES.md
 !.env.example
 evaluation/.venv/
 evaluation/runs/
-evaluation/data/
+evaluation/data
 evaluation/analysis/
 __pycache__/
 *.py[cod]
