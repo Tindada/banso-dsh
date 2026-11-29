@@ -32,10 +32,8 @@ test('Banso bundle composes with official Web and runs scoped research without c
   await exec('tar', ['-xzf', join(home, `${sourceManifest.name}-${sourceManifest.version}.tgz`), '-C', home])
   const manifest = JSON.parse(await readFile(join(home, 'package/package.json'), 'utf8'))
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
-  for (const name of ['banso-dsh-materials', 'banso-dsh-prompt']) {
-    const dependency = JSON.parse(await readFile(join(packageDir, '..', name.replace('banso-dsh-', ''), 'package.json'), 'utf8'))
-    assert.equal(manifest.dependencies[name], dependency.version)
-  }
+  const coreManifest = JSON.parse(await readFile(join(packageDir, '../core/package.json'), 'utf8'))
+  assert.equal(manifest.dependencies['banso-dsh-core'], coreManifest.version)
   assert.doesNotMatch(JSON.stringify(manifest), /workspace:|link:/)
   assert.equal(await readFile(join(home, 'package/LICENSE'), 'utf8'), await readFile(join(packageDir, '../../LICENSE'), 'utf8'))
   assert.match(await readFile(join(home, 'package/README.md'), 'utf8'), /Banso/)
@@ -93,7 +91,7 @@ test('Banso bundle composes with official Web and runs scoped research without c
   ctx.systemPrompt.context({ name: 'app:web-surface', order: 210, text: 'HOST WEB GUI URL' })
   await ctx.plugin((await fromDsh('@deepseek-ai/dsh-agent-preset-registry')).default, { default: 'standard' })
   const declaration = composeEntries([loadOptionalPatches('test', join(packageDir, 'cordis.patch.yml'))])[0]
-  assert.deepEqual(declaration.config.plugins.map(row => row.id), ['persona', 'banso-prompt', 'tool-web', 'banso-materials'])
+  assert.deepEqual(declaration.config.plugins.map(row => row.id), ['persona', 'banso-prompt', 'tool-web', 'banso-materials', 'banso-context-admission-handles'])
   assert.equal(declaration.config.plugins.find(row => row.id === 'tool-web').config.searchTimeoutMs, 60000)
   assert.equal(entries.filter(row => row.id === 'web' && !row.disabled).length, 1)
   assert.equal(entries.filter(row => row.id === 'web-deepseek-api' && !row.disabled).length, 1)
@@ -110,6 +108,7 @@ test('Banso bundle composes with official Web and runs scoped research without c
   class Model extends LlmAdapter {
     requests = []
     extractions = 0
+    stepByPrompt = new Map()
     async resolveModel(provider, model) { return { provider, id: model, name: model, reasoning: { efforts: [{ id: 'off', name: 'Off' }] } } }
     async *stream(request) {
       let response = 'Done'
@@ -117,20 +116,27 @@ test('Banso bundle composes with official Web and runs scoped research without c
       else {
         this.requests.push(request)
         const last = request.messages.findLast(m => m.role === 'user' && m.source.kind === 'user')
-        const results = request.messages.slice(request.messages.indexOf(last) + 1).filter(m => m.role === 'tool')
-        const steps = textOf(last) === 'standard' ? [
-          ['web_search', { queries: ['other preset'] }],
-          ['web_fetch', { url: 'https://example.com/standard' }],
+        const promptText = textOf(last)
+        const stepIndex = this.stepByPrompt.get(promptText) ?? 0
+        this.stepByPrompt.set(promptText, stepIndex + 1)
+        const steps = promptText === 'standard' ? [
+          [['web_search', { queries: ['other preset'] }]],
+          [['web_fetch', { url: 'https://example.com/standard' }]],
         ] : [
-          ['web_search', { queries: ['research'] }],
-          ['web_read', { target: 'S1', mode: 'direct' }],
-          ['web_read', { target: 'S1', mode: 'extract', focus: 'facts' }],
+          [['web_search', { queries: ['research'] }]],
+          [
+            ['admit_materials', { handles: ['S1'] }],
+            ['web_read', { url: 'https://example.com/article', mode: 'direct' }],
+          ],
+          [['web_read', { url: 'https://example.com/article', mode: 'extract', focus: 'facts' }]],
         ]
-        if (steps[results.length]) {
-          const [name, args] = steps[results.length], id = `call-${results.length}`, argumentsText = JSON.stringify(args)
-          yield { type: 'block-start', index: 0, blockType: 'tool-call' }
-          yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: argumentsText }
-          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: argumentsText } }
+        if (steps[stepIndex]) {
+          for (const [index, [name, args]] of steps[stepIndex].entries()) {
+            const id = `call-${stepIndex}-${index}`, argumentsText = JSON.stringify(args)
+            yield { type: 'block-start', index, blockType: 'tool-call' }
+            yield { type: 'tool-call-delta', index, id, name, argumentsDelta: argumentsText }
+            yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: argumentsText } }
+          }
           yield { type: 'finish', reason: { kind: 'tool-calls' } }; return
         }
       }
@@ -156,7 +162,7 @@ test('Banso bundle composes with official Web and runs scoped research without c
   assert.deepEqual(errors, [])
   assert.equal(model.requests.length, 4)
   for (const request of model.requests) {
-    assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['web_read', 'web_search', 'working_directory'])
+    assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['admit_materials', 'web_read', 'web_search', 'working_directory'])
     const content = JSON.stringify(request.messages)
     assert.match(content, /You are Banso/)
     assert.match(content, /RESEARCH RULE FIXTURE/)
@@ -170,12 +176,17 @@ test('Banso bundle composes with official Web and runs scoped research without c
   }
   assert.match(textOf(model.requests[0].messages[0]), /Research budget: up to 15 attempts per turn/)
   assert.equal(model.requests[3].messages.filter(m => m.source.kind === 'runtime-context').length, 1)
-  const toolMessages = model.requests[3].messages.filter(m => m.role === 'tool')
-  assert.equal(toolMessages.length, 3)
-  assert.match(textOf(toolMessages[0]), /Material: S1[\s\S]*Search snippet[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
-  assert.match(textOf(toolMessages[1]), /Material: S1[\s\S]*FULL PAGE BODY[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
-  assert.match(textOf(toolMessages[2]), /Material: S1[\s\S]*EXTRACTED EVIDENCE[\s\S]*Research budget: 15\. Attempts used: 3\. Remaining: 12\./)
-  assert.doesNotMatch(textOf(toolMessages[2]), /FULL PAGE BODY/)
+  const searchTool = model.requests[1].messages.find(m => m.role === 'tool')
+  assert.match(textOf(searchTool), /<temporary_result\b[\s\S]*S1[\s\S]*Search snippet[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
+  const directTool = model.requests[2].messages.findLast(m => m.role === 'tool')
+  assert.match(textOf(directTool), /<temporary_result\b[\s\S]*FULL PAGE BODY[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
+  const admittedMessage = model.requests[2].messages.find(m => m.source?.kind === 'banso-context-admission')
+  assert.ok(admittedMessage)
+  assert.match(textOf(admittedMessage), /<retained_materials>[\s\S]*Search snippet/)
+  const finalTools = model.requests[3].messages.filter(m => m.role === 'tool')
+  assert.equal(finalTools.length, 1)
+  assert.match(textOf(finalTools[0]), /<temporary_result\b[\s\S]*EXTRACTED EVIDENCE[\s\S]*Research budget: 15\. Attempts used: 3\. Remaining: 12\./)
+  assert.doesNotMatch(textOf(finalTools[0]), /FULL PAGE BODY/)
   assert.equal(model.extractions, 1)
   assert.equal(records.length, 1)
   assert.equal(records[0].fetches, 1)

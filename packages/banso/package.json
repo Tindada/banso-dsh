@@ -16,15 +16,10 @@
   "type": "module",
   "dependencies": {
     "banso-dsh-base": "workspace:*",
+    "banso-dsh-core": "workspace:*",
     "@deepseek-ai/dsh-web": ">=0.2.2-rc.5 <0.3.0-0",
     "@deepseek-ai/dsh-web-deepseek-api": ">=0.2.2-rc.5 <0.3.0-0",
     "@deepseek-ai/dsh-tool-web": ">=0.2.2-rc.5 <0.3.0-0",
-    "banso-dsh-web-search-tavily": "workspace:*",
-    "banso-dsh-prompt": "workspace:*",
-    "banso-dsh-materials": "workspace:*",
-    "banso-dsh-context-admission-handles": "workspace:*",
-    "banso-dsh-web-fetch-jina": "workspace:*",
-    "banso-dsh-web-fetch-fallback": "workspace:*",
     "@deepseek-ai/dsh-tool-call-timeout-policy": ">=0.2.2-rc.5 <0.3.0-0"
   },
   "files": [

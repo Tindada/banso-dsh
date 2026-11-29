@@ -7,7 +7,7 @@
 
 - insert:
     - id: banso-prompt
-      name: banso-dsh-prompt
+      name: banso-dsh-core/prompt
 
 - insert:
     - id: web
@@ -17,16 +17,16 @@
         fetchProvider: fallback
 
     - id: web-search-tavily
-      name: banso-dsh-web-search-tavily
+      name: banso-dsh-core/web-search-tavily
 
     - id: web-deepseek-api
       name: '@deepseek-ai/dsh-web-deepseek-api'
 
     - id: web-fetch-jina
-      name: banso-dsh-web-fetch-jina
+      name: banso-dsh-core/web-fetch-jina
 
     - id: web-fetch-fallback
-      name: banso-dsh-web-fetch-fallback
+      name: banso-dsh-core/web-fetch-fallback
 
     - id: tool-web
       name: '@deepseek-ai/dsh-tool-web'
@@ -38,7 +38,7 @@
       name: '@deepseek-ai/dsh-tool-call-timeout-policy'
 
     - id: banso-materials
-      name: banso-dsh-materials
+      name: banso-dsh-core/materials
 
     - id: banso-context-admission-handles
-      name: banso-dsh-context-admission-handles
+      name: banso-dsh-core/admission-handles

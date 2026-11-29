@@ -30,9 +30,9 @@ dsh --profile web
 
 ## 行为与配置
 
-- 使用 Banso 研究身份、`banso-dsh-prompt` 和每轮 UTC 参考时间。当前 prompt 插件默认研究规则正文为空；可通过 `researchPrompt` 配置补充规则。materials 自带材料使用与来源引用指导。
+- 使用 Banso 研究身份、`banso-dsh-core/prompt` 和每轮 UTC 参考时间。当前 prompt 插件默认研究规则正文为空；可通过 `researchPrompt` 配置补充规则。`banso-dsh-core/materials` 与 `banso-dsh-core/admission-handles` 提供网页阅读、预算与两区上下文准入指导（详见 [core 说明](https://github.com/Tindada/banso-dsh/blob/main/packages/core/README.md)）。
 - 默认在 `banso` 作用域内过滤官方 Web 宿主注入的编码与自举开发提示（`ui:deliverable-file-references`、`harness:source`、`app:web-surface`）以及可选的宿主运行时上下文（`sandbox:policy`、`approval:policy`、`harness:source`、`app:web-surface`），不影响其他 preset；框架标为 `required` 的 `working-directory:current` 仍按宿主契约保留。
-- `web_search` 搜索超时预算为 60 秒；`web_read` 支持 direct/extract、正文复用及材料隐藏。每轮搜索与阅读共享默认 15 次尝试预算。
+- `web_search` 搜索超时预算为 60 秒；`web_read` 支持 direct/extract 与 URL 正文缓存；`admit_materials` 负责将临时区材料准入永久保留区。每轮搜索与阅读共享默认 15 次尝试预算。
 - 模型、`web` 服务及 provider 配置均继承宿主。
 
 本包不限制宿主工具。在默认官方 Web 中，Banso 的三个研究工具之外还会继承 `working_directory`；其他 preset 的终端和文件编辑工具不会因此加入 Banso。用户额外注册的宿主全局工具也可能被继承，preset 不是安全沙箱。

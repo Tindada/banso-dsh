@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import * as Jina from 'banso-dsh-web-fetch-jina'
-import * as Fallback from 'banso-dsh-web-fetch-fallback'
+import * as Jina from 'banso-dsh-core/web-fetch-jina'
+import * as Fallback from 'banso-dsh-core/web-fetch-fallback'
 import { test } from 'node:test'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -20,8 +20,8 @@ import * as ToolExecutorNative from '@deepseek-ai/dsh-tool-executor-native'
 import * as Timeout from '@deepseek-ai/dsh-tool-call-timeout-policy'
 import Web from '@deepseek-ai/dsh-web'
 import * as WebTools from '@deepseek-ai/dsh-tool-web'
-import * as Materials from 'banso-dsh-materials'
-import * as BansoPrompt from 'banso-dsh-prompt'
+import * as Materials from 'banso-dsh-core/materials'
+import * as BansoPrompt from 'banso-dsh-core/prompt'
 
 const url = 'https://example.com/article'
 class Adapter extends LlmAdapter {
@@ -48,7 +48,7 @@ class Adapter extends LlmAdapter {
     const count = this.requests.length
     if (count < 3) {
       const name = count === 1 ? 'web_search' : 'web_read'
-      const argumentsList = count === 1 ? [{ queries: ['news'] }] : this.targets.map(target => ({ target, mode: this.mode, ...(this.mode === 'extract' ? { focus: this.focus } : {}) }))
+      const argumentsList = count === 1 ? [{ queries: ['news'] }] : this.targets.map(url => ({ url, mode: this.mode, ...(this.mode === 'extract' ? { focus: this.focus } : {}) }))
       for (const [index, args] of argumentsList.entries()) {
         const id = `call-${count}-${index}`, argumentsText = JSON.stringify(args)
         yield { type: 'block-start', index, blockType: 'tool-call' }
@@ -119,22 +119,21 @@ test('search and read feed materials through tool results, survive JSONL and con
   assert.equal(runtimeContexts(fetched).length, 1)
   const toolMessages = first.adapter.requests[2].messages.filter(message => message.role === 'tool')
   assert.match(toolMessages[0].content[0].text, /^Search completed/)
-  assert.match(toolMessages[0].content[0].text, /Material: S1[\s\S]*Search snippet: Preview[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
-  assert.match(toolMessages[1].content[0].text, /Material: S1[\s\S]*Page fetched\.[\s\S]*Evidence\. Focus:[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
+  assert.match(toolMessages[0].content[0].text, /URL: https:\/\/example\.com\/article[\s\S]*Search snippet: Preview[\s\S]*Research budget: 15\. Attempts used: 1\. Remaining: 14\./)
+  assert.match(toolMessages[1].content[0].text, /URL: https:\/\/example\.com\/article[\s\S]*Page fetched\.[\s\S]*Evidence\. Focus:[\s\S]*Research budget: 15\. Attempts used: 2\. Remaining: 13\./)
   assert.doesNotMatch(toolMessages[1].content[0].text, /FULL BODY ONLY/)
   const events = agent.session.snapshotEvents().filter(event => event.type === 'tool/result')
   assert.equal(events.length, 2)
   assert.ok(events.every(event => event.surfaceOp === 'append'))
   assert.match(events[1].data.meta.content, /FULL BODY ONLY/)
   const before = structuredClone(stateOf(first.ctx, agent))
-  assert.equal(before.items.S1.url, url)
-  assert.match(before.items.S1.fetched.content, /FULL BODY ONLY/)
-  assert.equal(before.items.S1.fetched.finalUrl, url + '/final')
-  assert.equal(before.nextHandle, 2)
+  assert.equal(before.items[url].url, url)
+  assert.match(before.items[url].fetched.content, /FULL BODY ONLY/)
+  assert.equal(before.items[url].fetched.finalUrl, url + '/final')
   assert.equal(first.adapter.extractions.length, 1)
   assert.equal(first.adapter.extractions[0].provider, 'mock')
   assert.equal(first.adapter.extractions[0].model, 'mock')
-  assert.equal(before.items.S1.evidence.length, 1)
+  assert.equal(before.items[url].evidence.length, 1)
   assert.deepEqual(before.pendingCalls, {})
   await first.ctx.fiber.dispose()
   closed = true
@@ -158,7 +157,7 @@ test('search and read feed materials through tool results, survive JSONL and con
   assert.equal(stateOf(control.ctx, controlAgent), undefined)
   assert.equal(control.ctx.tools.get('web_read', controlAgent), undefined)
   await control.ctx.plugin(Materials)
-  assert.equal(stateOf(control.ctx, controlAgent).nextHandle, 2)
+  assert.equal(Object.keys(stateOf(control.ctx, controlAgent).items).length, 1)
   control.adapter.requests = []
   controlAgent.followup(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
   await controlAgent.whenIdle()
@@ -166,26 +165,24 @@ test('search and read feed materials through tool results, survive JSONL and con
   assert.deepEqual(control.errors, [])
   assert.deepEqual(stateOf(resumed.ctx, restored), before)
   resumed.adapter.focus = 'follow-up facts'
-  resumed.adapter.targets = ['S1']
+  resumed.adapter.targets = [url]
   restored.followup(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
   await restored.whenIdle()
   assert.deepEqual(resumed.errors, [])
   assert.equal(resumed.adapter.requests.length, 3)
   const after = stateOf(resumed.ctx, restored)
-  assert.deepEqual(after.urlIndex, before.urlIndex)
-  assert.equal(after.nextHandle, before.nextHandle)
-  assert.equal(after.items.S1.fetched.content, before.items.S1.fetched.content)
+  assert.equal(after.items[url].fetched.content, before.items[url].fetched.content)
   const resumedResults = restored.session.snapshotEvents().filter(event => event.type === 'tool/result')
-  assert.match(resumedResults.at(-2).data.message.content[0].text, /Material: S1 \(existing\)[\s\S]*Search snippet: Preview/)
+  assert.match(resumedResults.at(-2).data.message.content[0].text, /URL: https:\/\/example\.com\/article[\s\S]*Search snippet: Preview/)
   assert.match(resumedResults.at(-1).data.message.content[0].text, /Saved page reused\.[\s\S]*Evidence focus: follow-up facts[\s\S]*Evidence\. Focus: follow-up facts/)
   assert.equal(resumedResults.at(-1).data.meta.content, undefined)
   assert.equal(resumed.fetchCalls.length, 0)
-  assert.equal(after.items.S1.evidence.length, 2)
-  assert.equal(after.items.S1.evidence[1].focus, 'follow-up facts')
-  assert.equal(after.items.S1.fetched.time, before.items.S1.fetched.time)
+  assert.equal(after.items[url].evidence.length, 2)
+  assert.equal(after.items[url].evidence[1].focus, 'follow-up facts')
+  assert.equal(after.items[url].fetched.time, before.items[url].fetched.time)
 })
 
-test('single handle and URL calls overlap in the default loop and restore new handles', async t => {
+test('concurrent URL calls overlap in the default loop and restore cached pages', async t => {
   const root = await mkdtemp(join(tmpdir(), 'banso-target-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const second = url + '/second'
@@ -198,25 +195,24 @@ test('single handle and URL calls overlap in the default loop and restore new ha
     for (const release of releases.values()) release()
     if (!closed) await first.ctx.fiber.dispose()
   })
-  first.adapter.targets = ['S1', second]
+  first.adapter.targets = [url, second]
   const { agent } = await first.ctx.agents.create({ sessionId: SessionId('targets'), agentOptions: { provider: 'mock', model: 'mock' } })
   agent.followup(createUserMessage({ content: [{ type: 'text', text: 'research' }], source: { kind: 'user' } }))
   for (let i = 0; i < 100 && releases.size < 2; i++) await new Promise(resolve => setImmediate(resolve))
   assert.equal(releases.size, 2, 'both provider requests start before either completes')
-  assert.equal(stateOf(first.ctx, agent).nextHandle, 2, 'new URL not allocated during execution')
+  assert.equal(Object.keys(stateOf(first.ctx, agent).items).length, 1, 'new URL not cached during execution')
   releases.get(second)()
   releases.get(url)()
   await agent.whenIdle()
   assert.deepEqual(first.errors, [])
   const before = structuredClone(stateOf(first.ctx, agent))
-  assert.equal(before.items.S1.url, url)
-  assert.equal(before.items.S2.url, second)
-  assert.equal(before.items.S2.fetched.finalUrl, second + '/redirect')
-  assert.equal(before.nextHandle, 3)
+  assert.equal(before.items[url].url, url)
+  assert.equal(before.items[second].url, second)
+  assert.equal(before.items[second].fetched.finalUrl, second + '/redirect')
   const results = agent.session.snapshotEvents().filter(event => event.type === 'tool/result' && event.data.meta?.requestUrl)
   assert.deepEqual(results.map(event => event.data.meta.requestUrl), [url, second])
-  assert.match(textOf(results[0].data.message), /Material: S1/)
-  assert.match(textOf(results[1].data.message), /Material: S2/)
+  assert.match(textOf(results[0].data.message), /URL: https:\/\/example\.com\/article/)
+  assert.match(textOf(results[1].data.message), /URL: https:\/\/example\.com\/article\/second/)
   assert.match(textOf(agent.session.snapshotEvents().filter(e => e.type === 'tool/result')[0].data.message), /Search snippet: Preview/)
 
   const other = (await first.ctx.agents.create({ sessionId: SessionId('other'), agentOptions: { provider: 'mock', model: 'mock' } })).agent
@@ -226,12 +222,12 @@ test('single handle and URL calls overlap in the default loop and restore new ha
     const batch = await first.ctx.tools.execute({
       agent: other,
       toolSet,
-      calls: [{ type: 'tool-call', id: 'isolated', name: 'web_read', arguments: JSON.stringify({ target: 'S1', mode: 'extract', focus: 'facts' }) }],
+      calls: [{ type: 'tool-call', id: 'isolated', name: 'web_read', arguments: JSON.stringify({ url: 'not-a-url', mode: 'extract', focus: 'facts' }) }],
       signal,
     })
     const isolated = batch.results[0].result
     assert.equal(isolated.isError, true)
-    assert.match(textOf(isolated), /Unknown material handle/)
+    assert.match(textOf(isolated), /URL|http/i)
   } finally {
     toolSet.dispose()
   }
@@ -241,11 +237,11 @@ test('single handle and URL calls overlap in the default loop and restore new ha
   t.after(() => resumed.ctx.fiber.dispose())
   const restored = (await resumed.ctx.agents.resume({ resumeSessionId: SessionId('targets'), agentOptions: { provider: 'mock', model: 'mock' } })).agent
   assert.deepEqual(stateOf(resumed.ctx, restored), before)
-  resumed.adapter.targets = ['S2']
+  resumed.adapter.targets = [second]
   restored.followup(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
   await restored.whenIdle()
   assert.deepEqual(resumed.errors, [])
-  assert.equal(stateOf(resumed.ctx, restored).nextHandle, 3)
+  assert.equal(Object.keys(stateOf(resumed.ctx, restored).items).length, 2)
   const last = restored.session.snapshotEvents().filter(event => event.type === 'tool/result').at(-1)
   assert.equal(last.data.meta.requestUrl, second)
 })
@@ -267,7 +263,7 @@ test('Jina Markdown feeds extraction while the tool result exposes only evidence
     baseURL: `http://127.0.0.1:${server.address().port}`, apiKey: '',
   })
   t.after(() => ctx.fiber.dispose())
-  adapter.targets = ['S1']
+  adapter.targets = [url]
   const { agent } = await ctx.agents.create({ sessionId: SessionId('jina'), agentOptions: { provider: 'mock', model: 'mock' } })
   agent.followup(createUserMessage({ content: [{ type: 'text', text: 'research' }], source: { kind: 'user' } }))
   await agent.whenIdle()
@@ -275,12 +271,12 @@ test('Jina Markdown feeds extraction while the tool result exposes only evidence
   assert.deepEqual(requests, [`/${url}`])
   const toolEvents = agent.session.snapshotEvents().filter(event => event.type === 'tool/result')
   const result = toolEvents.at(-1)
-  assert.match(textOf(result.data.message), /Material: S1[\s\S]*Page fetched\.[\s\S]*Evidence\./)
+  assert.match(textOf(result.data.message), /URL: https:\/\/example\.com\/article[\s\S]*Page fetched\.[\s\S]*Evidence\./)
   assert.ok(!textOf(result.data.message).includes(markdown))
   assert.equal(result.data.meta.requestUrl, url)
   assert.equal(result.data.meta.finalUrl, url + '/final')
   assert.ok(result.data.meta.content.includes(markdown))
-  assert.equal(stateOf(ctx, agent).items.S1.fetched.content, result.data.meta.content)
+  assert.equal(stateOf(ctx, agent).items[url].fetched.content, result.data.meta.content)
   assert.ok(JSON.parse(textOf(adapter.extractions[0].messages[0])).content.includes(markdown))
   assert.match(textOf(toolEvents[0].data.message), /Search snippet: Preview/)
 })
@@ -292,7 +288,7 @@ test('direct mode exposes bodies through tool results, restores JSONL and reuses
   const first = await setup(root, true, undefined, undefined, 'direct')
   let closed = false
   t.after(async () => { if (!closed) await first.ctx.fiber.dispose() })
-  first.adapter.targets = ['S1']
+  first.adapter.targets = [url]
   const { agent } = await first.ctx.agents.create({ sessionId: SessionId('direct'), agentOptions: { provider: 'mock', model: 'mock' } })
   const run = async (agent, h, expectedBodyCount) => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'research' }], source: { kind: 'user' } }))
@@ -305,7 +301,7 @@ test('direct mode exposes bodies through tool results, restores JSONL and reuses
   await run(agent, first, 1)
   assert.equal(first.fetchCalls.length, 1)
   const before = structuredClone(stateOf(first.ctx, agent))
-  assert.equal(before.items.S1.evidence, undefined)
+  assert.equal(before.items[url].evidence, undefined)
   await first.ctx.fiber.dispose()
   closed = true
   const resumed = await setup(root, true, undefined, undefined, 'direct')
@@ -314,7 +310,7 @@ test('direct mode exposes bodies through tool results, restores JSONL and reuses
   assert.deepEqual(stateOf(resumed.ctx, restored), before)
   await run(restored, resumed, 2)
   assert.equal(resumed.fetchCalls.length, 0)
-  assert.deepEqual(stateOf(resumed.ctx, restored).items.S1.fetched, before.items.S1.fetched)
+  assert.deepEqual(stateOf(resumed.ctx, restored).items[url].fetched, before.items[url].fetched)
   const lastTool = restored.session.snapshotEvents().filter(e => e.type === 'tool/result').at(-1)
   assert.match(textOf(lastTool.data.message), /Saved page reused\.[\s\S]*Page text:[\s\S]*FULL BODY ONLY/)
 })
@@ -331,7 +327,7 @@ test('one session switches direct and extract both ways without fetching again',
     if (mode === 'direct') directCount++
     h.adapter.mode = mode
     h.adapter.requests = []
-    h.adapter.targets = ['S1']
+    h.adapter.targets = [url]
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'read' }], source: { kind: 'user' } }))
     await agent.whenIdle()
     assert.deepEqual(h.errors, [])
@@ -376,7 +372,7 @@ test('shared research budget admits only the first call and resets on the next t
         const name = index === 1 ? 'web_search' : 'web_read'
         const args = JSON.stringify(name === 'web_search'
           ? { queries: ['news'] }
-          : { target: `${url}/${n}/${index}`, mode: 'direct' })
+          : { url: `${url}/${n}/${index}`, mode: 'direct' })
         yield { type: 'block-start', index, blockType: 'tool-call' }
         yield { type: 'tool-call-delta', index, id, name, argumentsDelta: args }
         yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: args } }
@@ -460,7 +456,7 @@ test('web_read falls back from DeepSeek Fetch API 404 to Jina Reader seamlessly'
   await ctx.plugin(Materials)
   const adapter = new Adapter()
   adapter.mode = 'direct'
-  adapter.targets = ['S1']
+  adapter.targets = [url]
   ctx.llm.registerAdapter(['mock'], adapter)
   t.after(() => ctx.fiber.dispose())
 

@@ -14,7 +14,7 @@
               complete: false
               includeRuntimeContext: true
           - id: banso-prompt
-            name: banso-dsh-prompt
+            name: banso-dsh-core/prompt
             config:
               researchPrompt: |-
                 Match your research effort to the question:
@@ -39,4 +39,6 @@
               fetch: false
               searchTimeoutMs: 60000
           - id: banso-materials
-            name: banso-dsh-materials
+            name: banso-dsh-core/materials
+          - id: banso-context-admission-handles
+            name: banso-dsh-core/admission-handles

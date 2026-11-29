@@ -49,20 +49,13 @@ pnpm run dsh --profile web --dump-config
 
 ## 内部实现
 
-### Materials 集成
+### 包结构与 Core 插件集成
 
-Banso 通过 workspace 依赖加载 `packages/materials/`，由自己的 patch 注册插件。协议和配置见 [materials README](../packages/materials/README.md)。若要在官方 Web 中单独调试 materials，完成根目录构建后执行：
-
-```sh
-pnpm exec dsh plugin --profile web add "link:$PWD/packages/materials"
-pnpm exec dsh --profile web
-```
-
-Banso 组合测试导入本地 materials，沿用默认 loop 和 JSONL 后端。materials 的独立 bundle 测试检查 pnpm tarball、许可证及标准 Web 配置合成，复用已安装依赖，不执行隔离安装或启动 Web。具体测试命令见下表。
+全部 TypeScript 插件与 provider 代码统一在 `packages/core/`（`banso-dsh-core`），通过 `exports` 子路径分别导出 `prompt`、`materials`、`admission`、`admission-handles`、`web-fetch-jina`、`web-fetch-fallback` 和 `web-search-tavily`；说明见 [core README](../packages/core/README.md)。入口包 `packages/banso`（独立 SDK）和 `packages/preset`（官方 DSH Web）通过 `workspace:*` 依赖 `banso-dsh-core` 并在各自的 `cordis.patch.yml` 中组合所需子路径插件。本地测评对照 bundle 位于 `evaluation/bundles/web-baseline/`（`private: true`）。
 
 ### 提示词与参考时间
 
-`packages/prompt/src/index.ts` 使用 DSH 的 `systemPrompt` 服务和 agent 事件，研究策略文本位于 `src/prompts.ts`：
+`packages/core/src/prompt/index.ts` 使用 DSH 的 `systemPrompt` 服务和 agent 事件，研究策略文本位于 `packages/core/src/prompt/prompts.ts`：
 
 | 接口 | 用途 |
 | --- | --- |
@@ -74,15 +67,13 @@ Banso 组合测试导入本地 materials，沿用默认 loop 和 JSONL 后端。
 
 ## 测试与验证范围
 
-先完成 `pnpm typecheck` 和 `pnpm build`，再按改动范围运行：
+先完成 `pnpm typecheck` 和 `pnpm build`，再运行 `pnpm test` 或按改动范围运行：
 
 | 范围 | 命令 | 主要覆盖 |
 | --- | --- | --- |
-| Preset | `pnpm --filter banso-dsh-preset test` | 打包、官方配置合成、研究流程、工具列表及其他 preset 共存 |
-| Materials | `pnpm --filter banso-dsh-materials test` | 资料状态重放、快照、阅读、隐藏、预算、取消与超时、搜索作用域；pnpm tarball、许可证及标准 Web 配置合成 |
-| Banso 组合 | `pnpm --filter banso-dsh test` | 真实插件、默认 loop、JSONL 恢复；handle、并发读取、正文复用、两种阅读模式及参考时间；真实 Jina provider 对接本地 HTTP 服务 |
-| Prompt | `pnpm --filter banso-dsh-prompt test` | 真实 loop、模拟 LLM 与可控时钟；同轮固定、跨轮更新、agent 隔离及重载 |
-| Jina | `pnpm --filter banso-dsh-web-fetch-jina test` | 本地 HTTP 服务验证请求、响应、错误、截断、取消及生命周期 |
+| Core | `pnpm --filter banso-dsh-core test` | prompt、materials（阅读、预算、缓存与搜索作用域）、context-admission 与 handles 两区准入、Jina 与 Fallback provider |
+| Preset | `pnpm --filter banso-dsh-preset test` | 打包、官方配置合成、研究与两区准入流程、工具列表及其他 preset 共存 |
+| Banso 组合 | `pnpm --filter banso-dsh test` | 真实插件、默认 loop、JSONL 恢复、并发读取、正文复用、两种阅读模式、参考时间及 Jina / Fallback 对接本地 HTTP 服务 |
 | Python 测评 | 在 `evaluation/` 执行 `uv run pytest` | 模拟 SDK、批量续跑和离线评分；准备步骤见 [测评文档](../evaluation/README.md) |
 
 这些测试使用模拟模型、模拟 provider 或本地 HTTP 服务，不验证在线服务可用性或研究质量。Banso 组合测试手动加载插件；preset 集成测试检查官方配置合成、真实 preset loader 和默认 loop，不包含自动化浏览器测试。官方页面的手动验收使用临时 profile，结果见 preset README。历史在线与发布安装验证见 [迁移规划](plan.md)。

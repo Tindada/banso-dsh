@@ -26,7 +26,7 @@ pnpm build
 - TypeScript 包的 `prepack` 会清理并重建 `lib/`，打包会执行这些生命周期脚本。
 - `banso` 的 build/prepack 从 `banso-dsh-base` 复制基础 patch，并根据其 LICENSE 生成 `THIRD_PARTY_NOTICES.md`。应维护基础包许可和生成脚本，不直接修改生成文件。
 - `base`、`preset` 是纯配置包；原自建 Web/UI 已移除，不再参与构建或发布。
-- 发布到 npm 时，先发布 materials，再发布依赖该版本的 Banso；本地开发使用 workspace 链接。
+- 发布到 npm 时，先发布 `banso-dsh-core`（以及有变更时的 `banso-dsh-base`），再发布依赖它们的 `banso-dsh-preset` 和 `banso-dsh`；本地开发使用 workspace 链接。
 
 使用 pnpm 将目标包打包到仓库外的临时目录，检查每个 tarball 的文件列表和 `package.json`。确认版本与依赖符合本次发布计划，没有残留的 `workspace:` 或本地链接；入口和类型文件可用，patch、README 和许可证完整，没有密钥、测试截图或本地运行数据。包内相对链接需在解压目录中检查，跨仓库链接另行检查。
 

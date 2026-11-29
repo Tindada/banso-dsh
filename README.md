@@ -25,7 +25,7 @@ dsh --profile web
 
 ### 为已有 agent 添加资料管理能力
 
-如果希望继续使用现有 agent，可在插件管理页安装并启用 `banso-dsh-materials@0.1.6`，然后新建任务。它提供网页阅读、证据提取，以及面向模型的会话内资料管理，让模型在后续追问中复用已获取的资料。宿主要求与工具变化见 [Materials 说明](packages/materials/README.md)。
+如果希望继续使用现有 agent，可在插件管理页安装并启用已发布的 `banso-dsh-materials@0.1.6`，然后新建任务。当前 `dev` 分支已将资料管理、上下文准入与提示词统一合并至 [banso-dsh-core](packages/core/README.md)，不再单独维护 `packages/materials/` 源码包。
 
 **Banso preset 已包含 materials，无需再单独安装或启用 materials。**
 
@@ -68,8 +68,8 @@ pnpm run dsh --profile web
 - [npm 安装（官方 Web / Python SDK）](docs/install-npm.md)
 - [源码开发与测试](docs/development.md)
 - [打包与发布](docs/releasing.md)
+- [核心插件包](packages/core/README.md)
 - [入口包配置与行为](packages/banso/README.md)
-- [Materials 插件](packages/materials/README.md)
 - [官方 DSH 的 Banso preset](packages/preset/README.md)
 - [GISA 测评](evaluation/README.md)
 - [项目规划与验证范围](docs/plan.md)

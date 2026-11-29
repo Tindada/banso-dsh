@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - evaluation/bundles/*
 
 # The minimal SDK bundle's native dependency build permission.
 allowBuilds:
