@@ -152,4 +152,4 @@ uv run pytest
 
 首轮 `runs/gisa_60_001` 为 55/60 题 `ok`，global EM 9/60；5 道失败题在 `runs/gisa_retry_5_001` 重跑后全部成功。按 ID 替换后的 `runs/gisa_60_merged` 为 60/60 题 `ok`，global EM 11/60，table row F1 0.4907。合并结果包含额外尝试；`ok` 仅表示答题及格式校验成功，不代表事实正确。
 
-`pyproject.toml` 和 `uv.lock` 纳入版本管理；`.venv/`、缓存、`.env` 和 `runs/` 不提交。
+`pyproject.toml` 和 `uv.lock` 纳入版本管理；`.venv/`、缓存、`.env` 和 `runs/` 不提交。各阶段 60 题基线与实验汇总记录在 [baselines.md](baselines.md)。
