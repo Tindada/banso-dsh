@@ -484,7 +484,8 @@ test('safely skips nodes already replaced externally and keeps projection state 
   const handle = await ctx.sessionProjections.register(admissionProjection)
   const finalState = handle.stateOf(session)
   assert.doesNotThrow(() => admissionProjection.stateSchema.parse(finalState))
-  assert.deepEqual(finalState.steps, [])
+  assert.equal(finalState.active, null)
+  assert.deepEqual(finalState.outgoing, [])
 })
 
 test('JSONL persistence reload preserves replaced results without double-folding and keeps handles monotonic', async t => {
@@ -686,4 +687,198 @@ test('web_read reminder shows char count while web_search reminder stays plain',
   assert.match(byId('s1'), /\[Temporary handles: S1, S2, S3\. Call admit_materials in parallel/)
   assert.match(byId('d1'), /\[Temporary handles: S4 \(\d+ chars\)\. Call admit_materials in parallel/)
   assert.match(byId('e1'), /\[Temporary handles: S5 \(\d+ chars\)\. Call admit_materials in parallel/)
+})
+
+test('keeps active temporary batch across multiple plain turns until a later turn admits or enqueues new research', async t => {
+  const { adapter, session, errors, runTurn } = await setup(t, {
+    steps: [
+      // Turn 1: search then answer directly.
+      {
+        text: 'Turn 1 search.',
+        calls: [{ id: 'q1', name: 'web_search', args: { queries: ['first'] } }],
+      },
+      { text: 'Turn 1 answer.' },
+      // Turn 2: plain chat (no research tool, no admit).
+      { text: 'Turn 2 plain answer.' },
+      // Turn 3: plain chat again (no research tool, no admit).
+      { text: 'Turn 3 plain answer.' },
+      // Turn 4: new search without admitting Turn 1 -> evicts Turn 1 batch to outgoing, folds on Turn 4 step 2.
+      {
+        text: 'Turn 4 new search.',
+        calls: [{ id: 'q4', name: 'web_search', args: { queries: ['fourth'] } }],
+      },
+      { text: 'Turn 4 answer.' },
+    ],
+  })
+
+  await runTurn('T1')
+  await runTurn('T2')
+  await runTurn('T3')
+  assert.deepEqual(errors, [])
+
+  // Across Turn 2 and Turn 3, Turn 1's search stays in <temporary_result> with zero replace events.
+  const t3Msgs = adapter.requests[3].messages
+  const q1OnT3 = t3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'q1')
+  assert.ok(q1OnT3)
+  assert.match(textOf(q1OnT3), /<temporary_result handles="S1, S2, S3">/)
+  const replaceBeforeT4 = session.snapshotEvents().filter(
+    e => 'surfaceOp' in e && typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace',
+  )
+  assert.equal(replaceBeforeT4.length, 0)
+
+  // Turn 4 step 1 still sees q1 as <temporary_result>, then Turn 4 step 2 sees q1 cleared and q4 active.
+  await runTurn('T4')
+  assert.deepEqual(errors, [])
+
+  const t4Step1Msgs = adapter.requests[4].messages
+  assert.match(textOf(t4Step1Msgs.find(m => m.role === 'tool' && m.toolCallId === 'q1')), /<temporary_result handles="S1, S2, S3">/)
+
+  const t4Step2Msgs = adapter.requests[5].messages
+  assert.equal(textOf(t4Step2Msgs.find(m => m.role === 'tool' && m.toolCallId === 'q1')), CLEARED_RESULT_TEXT)
+  assert.match(textOf(t4Step2Msgs.find(m => m.role === 'tool' && m.toolCallId === 'q4')), /<temporary_result handles="S4, S5, S6">/)
+})
+
+test('concurrent web_search completing before admit_materials in the same step still lets admit_materials target the evicted batch', async t => {
+  const { ctx, adapter, errors, runTurn } = await setup(t, {
+    searchHandler: async () => ({
+      sources: [
+        { url: 'https://example.com/a', title: 'Alpha', snippet: 'Snippet A' },
+        { url: 'https://example.com/b', title: 'Beta', snippet: 'Snippet B' },
+      ],
+      truncated: false,
+    }),
+    steps: [
+      {
+        text: 'Step 1 search.',
+        calls: [{ id: 'c1', name: 'web_search', args: { queries: ['first'] } }],
+      },
+      {
+        text: 'Step 2 parallel search + admit.',
+        calls: [
+          { id: 'c2_search', name: 'web_search', args: { queries: ['second'] } },
+          { id: 'c2_admit', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S2', 'S3'] } },
+        ],
+      },
+      { text: 'Step 3 answer.' },
+    ],
+  })
+
+  // Delay admit_materials so c2_search completes and evicts c1 to outgoing first.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name === ADMIT_MATERIALS_TOOL_NAME) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    return next()
+  })
+
+  await runTurn('Concurrent order test')
+  assert.deepEqual(errors, [])
+
+  const req3Msgs = adapter.requests[2].messages
+  const c1Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c1'))
+  const c2AdmitText = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c2_admit'))
+  const c2SearchText = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'c2_search'))
+
+  // S2 belonged to c1 (admitted), while S3 belongs to c2_search (must be ignored, not admitted from new batch).
+  assert.match(c2AdmitText, /Admitted to <retained_materials>: S2\./)
+  assert.match(c2AdmitText, /Ignored.*S3/)
+  assert.match(c1Text, /<retained_materials>/)
+  assert.match(c1Text, /https:\/\/example\.com\/b/)
+  assert.doesNotMatch(c1Text, /https:\/\/example\.com\/a/)
+  assert.match(c2SearchText, /<temporary_result handles="S3, S4">/)
+})
+
+test('repeated admit_materials in one step intersects each call with target handles and unions admitted sets', async t => {
+  const { ctx, adapter, session, errors, runTurn } = await setup(t, {
+    steps: [
+      {
+        text: 'Step 1 search.',
+        calls: [{ id: 'r1', name: 'web_search', args: { queries: ['dup'] } }],
+      },
+      {
+        text: 'Step 2 repeated admit alone.',
+        calls: [
+          { id: 'ra1', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1', 'S999'] } },
+          { id: 'ra2', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1', 'S3'] } },
+        ],
+      },
+      { text: 'Done.' },
+    ],
+  })
+
+  await runTurn('Duplicate admit test')
+  assert.deepEqual(errors, [])
+
+  const req3Msgs = adapter.requests[2].messages
+  const ra1Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'ra1'))
+  const ra2Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'ra2'))
+  const r1Text = textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'r1'))
+
+  assert.match(ra1Text, /Admitted to <retained_materials>: S1\./)
+  assert.match(ra1Text, /Ignored.*S999/)
+  assert.match(ra2Text, /Admitted to <retained_materials>: S1, S3\./)
+  assert.match(r1Text, /<retained_materials>/)
+  assert.match(r1Text, /https:\/\/example\.com\/a/)
+  assert.match(r1Text, /https:\/\/example\.com\/c/)
+  assert.doesNotMatch(r1Text, /https:\/\/example\.com\/b/)
+
+  // After folding an admit-only step, both active and outgoing are empty.
+  const handle = await ctx.sessionProjections.register(admissionProjection)
+  const finalState = handle.stateOf(session)
+  assert.equal(finalState.active, null)
+  assert.deepEqual(finalState.outgoing, [])
+})
+
+test('failed fetch or empty search does not evict the active temporary batch', async t => {
+  let searchCount = 0
+  const { adapter, errors, runTurn } = await setup(t, {
+    searchHandler: async () => {
+      searchCount++
+      if (searchCount === 1) {
+        return {
+          sources: [
+            { url: 'https://example.com/a', title: 'Alpha', snippet: 'Snippet A' },
+            { url: 'https://example.com/b', title: 'Beta', snippet: 'Snippet B' },
+          ],
+          truncated: false,
+        }
+      }
+      return { sources: [], truncated: false }
+    },
+    fetchHandler: async () => {
+      throw new Error('HTTP 403 forbidden')
+    },
+    steps: [
+      {
+        text: 'Step 1 valid search.',
+        calls: [{ id: 'ok1', name: 'web_search', args: { queries: ['good'] } }],
+      },
+      {
+        text: 'Step 2 empty search and failed read without admit.',
+        calls: [
+          { id: 'empty2', name: 'web_search', args: { queries: ['empty'] } },
+          { id: 'fail2', name: 'web_read', args: { url: 'https://example.com/blocked', mode: 'direct' } },
+        ],
+      },
+      {
+        text: 'Step 3 still admits S1 from Step 1.',
+        calls: [{ id: 'admit3', name: ADMIT_MATERIALS_TOOL_NAME, args: { handles: ['S1'] } }],
+      },
+      { text: 'Final answer.' },
+    ],
+  })
+
+  await runTurn('Failed calls should not evict active batch')
+  assert.deepEqual(errors, [])
+
+  // Step 3 still sees ok1 in <temporary_result> (not evicted by empty2/fail2).
+  const req3Msgs = adapter.requests[2].messages
+  assert.match(textOf(req3Msgs.find(m => m.role === 'tool' && m.toolCallId === 'ok1')), /<temporary_result handles="S1, S2">/)
+
+  // Step 4 sees ok1 retained with S1 after Step 3 admitted it.
+  const req4Msgs = adapter.requests[3].messages
+  const ok1Final = textOf(req4Msgs.find(m => m.role === 'tool' && m.toolCallId === 'ok1'))
+  assert.match(ok1Final, /<retained_materials>/)
+  assert.match(ok1Final, /https:\/\/example\.com\/a/)
+  assert.doesNotMatch(ok1Final, /https:\/\/example\.com\/b/)
 })

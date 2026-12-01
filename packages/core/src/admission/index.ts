@@ -6,13 +6,13 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 import { materialsProjection } from '../materials/index.js'
-import { foldExpiredSteps } from './fold.js'
+import { foldOutgoingBatches } from './fold.js'
 import {
   ADMIT_MATERIALS_TOOL_NAME,
   MANAGED_RESEARCH_TOOLS,
   admissionProjection,
   allocateHandles,
-  findActiveStepIndex,
+  findAdmitTarget,
 } from './projection.js'
 import type { AdmissionState } from './projection.js'
 import { CLEARED_RESULT_TEXT, renderTemporaryResult } from './render.js'
@@ -36,7 +36,7 @@ export const Config: z<Config> = z.object({
 
 const ADMISSION_GUIDANCE = [
   'Context management:',
-  `Research tool results (web_search, web_read) first appear as <temporary_result> blocks tagged with temporary handles (S1, S2, ...). They remain visible for one step only. After the next step, each <temporary_result> is replaced in place: admitted handles stay as <retained_materials> for all subsequent steps, and the remaining handles are cleared.`,
+  `Research tool results (web_search, web_read) first appear as <temporary_result> blocks tagged with temporary handles (S1, S2, ...). They stay visible until you call ${ADMIT_MATERIALS_TOOL_NAME} or get new web_search/web_read results, at which point each previous <temporary_result> is replaced in place before the next step: admitted handles stay as <retained_materials>, and all other handles are cleared.`,
   '',
   'What to admit:',
   '- Admit materials you still need in later steps or the final answer.',
@@ -75,15 +75,14 @@ function admitActiveHandles(
   state: AdmissionState,
   requested: readonly string[],
 ): { admitted: string[]; ignored: string[] } {
-  const activeIdx = findActiveStepIndex(state.steps, state.currentPosition)
-  const activeStep = activeIdx === -1 ? undefined : state.steps[activeIdx]
+  const target = findAdmitTarget(state)
 
-  if (activeStep === undefined) {
+  if (target === undefined) {
     return { admitted: [], ignored: [...requested] }
   }
 
   const available = new Set<string>()
-  for (const result of activeStep.results) {
+  for (const result of target.results) {
     for (const handle of result.handles) available.add(handle)
   }
 
@@ -109,7 +108,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         type: 'array',
         items: { type: 'string' },
         required: true,
-        description: 'Material handles from the immediately preceding step to admit (e.g. ["S8", "S9"]), or [] to admit none.',
+        description: 'Material handles from the current <temporary_result> batch to admit (e.g. ["S8", "S9"]), or [] to admit none.',
       },
     },
     isConcurrencySafe: () => true,
@@ -170,13 +169,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
   }, { prepend: true })
 
-  ctx.on('agent/pre-step', async ({ agent, turn, step }, next) => {
+  ctx.on('agent/pre-step', async ({ agent }, next) => {
     const session = agent.session
-    foldExpiredSteps(
+    foldOutgoingBatches(
       session,
       admissionHandle.stateOf(session),
       materialsHandle.stateOf(session),
-      { turn, step },
       maxDirectChars,
     )
     return next()

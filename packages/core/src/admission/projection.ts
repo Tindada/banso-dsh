@@ -19,7 +19,7 @@ export interface PendingToolResult {
   readonly meta: ToolResultMeta
 }
 
-export interface PendingStep {
+export interface AdmissionBatch {
   readonly turn: number
   readonly step: number
   readonly results: readonly PendingToolResult[]
@@ -35,7 +35,8 @@ export interface AdmissionState {
   readonly nextId: number
   readonly currentPosition: StepPosition
   readonly pendingCalls: Readonly<Record<string, string>>
-  readonly steps: readonly PendingStep[]
+  readonly active: AdmissionBatch | null
+  readonly outgoing: readonly AdmissionBatch[]
 }
 
 const sessionSeqSchema: z.ZodType<SessionSeq> = z.custom<SessionSeq>(
@@ -60,7 +61,7 @@ const pendingToolResultSchema = z.object({
   meta: z.json(),
 }) as z.ZodType<PendingToolResult>
 
-const pendingStepSchema: z.ZodType<PendingStep> = z.object({
+const admissionBatchSchema: z.ZodType<AdmissionBatch> = z.object({
   turn: z.number().int(),
   step: z.number().int(),
   results: z.array(pendingToolResultSchema),
@@ -76,25 +77,31 @@ const stateSchema: z.ZodType<AdmissionState> = z.object({
   nextId: z.number().int().positive(),
   currentPosition: stepPositionSchema,
   pendingCalls: z.record(z.string(), z.string()),
-  steps: z.array(pendingStepSchema),
+  active: admissionBatchSchema.nullable(),
+  outgoing: z.array(admissionBatchSchema),
 })
 
 const admitMetaSchema = z.object({
   admitted: z.array(z.string()),
 })
 
+function sameStep(a: StepPosition, b: StepPosition): boolean {
+  return a.turn === b.turn && a.step === b.step
+}
+
 /**
- * Locate the single active `PendingStep` eligible for admission at `position`:
- * - within a turn (`step > 1`): the immediately preceding step (`turn, step - 1`);
- * - at the start of a new turn (`step === 1`): the trailing pending step of `turn - 1`.
+ * Locate the batch eligible for `admit_materials` at `position`:
+ * the earlier-step `active` batch if still present, otherwise the trailing `outgoing` batch
+ * (e.g. already moved by a concurrent `web_search`/`web_read` or earlier `admit_materials` in the same step).
  */
-export function findActiveStepIndex(steps: readonly PendingStep[], position: StepPosition): number {
-  if (position.step > 1) {
-    return steps.findLastIndex(
-      s => s.turn === position.turn && s.step === position.step - 1 && s.results.length > 0,
-    )
+export function findAdmitTarget(
+  state: AdmissionState,
+  position: StepPosition = state.currentPosition,
+): AdmissionBatch | undefined {
+  if (state.active !== null && !sameStep(state.active, position)) {
+    return state.active
   }
-  return steps.findLastIndex(s => s.turn === position.turn - 1 && s.results.length > 0)
+  return state.outgoing.at(-1)
 }
 
 /**
@@ -144,30 +151,58 @@ function mergeUnique<T>(existing: readonly T[], additions: readonly T[]): T[] {
   return merged
 }
 
+function pruneBatchBySeqRange(
+  batch: AdmissionBatch,
+  startSeq: SessionSeq,
+  endSeq: SessionSeq,
+): { batch: AdmissionBatch | null; changed: boolean } {
+  const remaining = batch.results.filter(r => r.seq < startSeq || r.seq > endSeq)
+  if (remaining.length === batch.results.length) {
+    return { batch, changed: false }
+  }
+  return {
+    batch: remaining.length > 0 ? { ...batch, results: remaining } : null,
+    changed: true,
+  }
+}
+
 /**
- * Single SessionProjection owning temporary handle allocation, pending managed tool results,
- * and admitted handle sets across the 1-step active admission window.
+ * Single SessionProjection owning temporary handle allocation, the capacity-1 active
+ * temporary batch, and dequeued (`outgoing`) batches awaiting `agent/pre-step` folding.
  */
 export const admissionProjection: ProjectionDefinition<'bansoContextAdmission', AdmissionState> = {
   key: 'bansoContextAdmission',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema,
-  init: () => ({ nextId: 1, currentPosition: { turn: 0, step: 0 }, pendingCalls: {}, steps: [] }),
+  init: () => ({
+    nextId: 1,
+    currentPosition: { turn: 0, step: 0 },
+    pendingCalls: {},
+    active: null,
+    outgoing: [],
+  }),
   apply(state, event: SessionEvent): AdmissionState {
     if ('surfaceOp' in event && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
       const { startSeq, endSeq } = event.surfaceOp
       let changed = false
-      const nextSteps: PendingStep[] = []
-      for (const step of state.steps) {
-        const remaining = step.results.filter(r => r.seq < startSeq || r.seq > endSeq)
-        if (remaining.length !== step.results.length) {
+
+      let nextActive = state.active
+      if (state.active !== null) {
+        const pruned = pruneBatchBySeqRange(state.active, startSeq, endSeq)
+        if (pruned.changed) {
           changed = true
-        }
-        if (remaining.length > 0) {
-          nextSteps.push(remaining.length === step.results.length ? step : { ...step, results: remaining })
+          nextActive = pruned.batch
         }
       }
-      return changed ? { ...state, steps: nextSteps } : state
+
+      const nextOutgoing: AdmissionBatch[] = []
+      for (const batch of state.outgoing) {
+        const pruned = pruneBatchBySeqRange(batch, startSeq, endSeq)
+        if (pruned.changed) changed = true
+        if (pruned.batch !== null) nextOutgoing.push(pruned.batch)
+      }
+
+      return changed ? { ...state, active: nextActive, outgoing: nextOutgoing } : state
     }
 
     if (event.type === 'step/start') {
@@ -219,36 +254,61 @@ export const admissionProjection: ProjectionDefinition<'bansoContextAdmission', 
           meta: event.data.meta,
         }
 
-        const nextSteps = [...state.steps]
-        const idx = nextSteps.findLastIndex(s => s.turn === event.data.turn && s.step === event.data.step)
-        if (idx === -1) {
-          nextSteps.push({
-            turn: event.data.turn,
-            step: event.data.step,
-            results: [pendingResult],
-            admittedHandles: [],
-          })
-        } else {
-          const cur = nextSteps[idx]!
-          nextSteps[idx] = { ...cur, results: [...cur.results, pendingResult] }
+        const pos: StepPosition = { turn: event.data.turn, step: event.data.step }
+        if (state.active !== null && sameStep(state.active, pos)) {
+          return {
+            ...state,
+            nextId,
+            pendingCalls: nextPending,
+            active: {
+              ...state.active,
+              results: [...state.active.results, pendingResult],
+            },
+          }
         }
-        return { ...state, nextId, pendingCalls: nextPending, steps: nextSteps }
+
+        const nextBatch: AdmissionBatch = {
+          turn: event.data.turn,
+          step: event.data.step,
+          results: [pendingResult],
+          admittedHandles: [],
+        }
+        const nextOutgoing = state.active !== null ? [...state.outgoing, state.active] : state.outgoing
+        return {
+          ...state,
+          nextId,
+          pendingCalls: nextPending,
+          active: nextBatch,
+          outgoing: nextOutgoing,
+        }
       }
 
       if (toolName === ADMIT_MATERIALS_TOOL_NAME && !isError) {
-        const prevIdx = findActiveStepIndex(state.steps, { turn: event.data.turn, step: event.data.step })
-        if (prevIdx === -1) {
+        const target = findAdmitTarget(state, { turn: event.data.turn, step: event.data.step })
+        if (target === undefined) {
           return { ...state, pendingCalls: nextPending }
         }
         const parsed = admitMetaSchema.safeParse(event.data.meta)
         const admitted = parsed.success ? parsed.data.admitted : []
-        const prev = state.steps[prevIdx]!
-        const nextSteps = [...state.steps]
-        nextSteps[prevIdx] = {
-          ...prev,
-          admittedHandles: mergeUnique(prev.admittedHandles, admitted),
+        const updatedBatch: AdmissionBatch = {
+          ...target,
+          admittedHandles: mergeUnique(target.admittedHandles, admitted),
         }
-        return { ...state, pendingCalls: nextPending, steps: nextSteps }
+
+        if (target === state.active) {
+          return {
+            ...state,
+            pendingCalls: nextPending,
+            active: null,
+            outgoing: [...state.outgoing, updatedBatch],
+          }
+        }
+
+        return {
+          ...state,
+          pendingCalls: nextPending,
+          outgoing: [...state.outgoing.slice(0, -1), updatedBatch],
+        }
       }
 
       return { ...state, pendingCalls: nextPending }
