@@ -6,7 +6,7 @@
 
 ```sh
 pnpm add @deepseek-ai/dsh@0.2.2-rc.5
-pnpm exec dsh plugin --profile web add banso-dsh-preset@0.1.3
+pnpm exec dsh plugin --profile web add banso-dsh-preset@0.2.0
 ```
 
 在该目录创建 `.env`（也可复制已有配置）：
@@ -47,7 +47,7 @@ pnpm approve-builds
 构建完成后安装 Banso：
 
 ```bash
-pnpm exec dsh plugin --profile banso-dsh add banso-dsh@0.1.3
+pnpm exec dsh plugin --profile banso-dsh add banso-dsh@0.2.0
 ```
 
 只需安装入口包，其他 Banso 插件自动安装。profile 是独立的依赖目录，还需在其中批准 `koffi` 构建：
@@ -76,22 +76,22 @@ JINA_API_KEY=
 
 Jina 密钥可选。不要分享或提交 `.env`，也不要在其中填写 `DSH_BIN`、`DSH_HOME` 等启动配置。
 
-#### 搜索 provider 配置
+#### 搜索与抓取 provider 配置
 
-当前源码组合默认使用 DSH 官方独立 Search API provider，复用 `DEEPSEEK_API_KEY`，无需填写 `TAVILY_API_KEY`。以下显式配置也可用于覆盖旧默认值；旧版已发布包不一定包含该插件。
+`banso-dsh@0.2.0` 默认使用 DeepSeek Search API（`deepseek-search-api`）和复合降级抓取（`fallback`，DeepSeek Fetch 优先、Jina Reader 回退），复用 `DEEPSEEK_API_KEY`，无需填写 `TAVILY_API_KEY`。
 
-编辑 `~/.dsh/profiles/banso-dsh/cordis.patch.yml`，将初始的 `[]` 替换为以下内容；若已有配置，合并到现有列表中：
+如需覆盖默认 provider，编辑 `~/.dsh/profiles/banso-dsh/cordis.patch.yml`，将初始的 `[]` 替换为以下内容；若已有配置，合并到现有列表中：
 
 ```yaml
 - id: web
   config:
     searchProvider: deepseek-search-api
-    fetchProvider: jina
+    fetchProvider: fallback
 ```
 
-`config` 会整体替换，因此须保留 `fetchProvider: jina`。若使用自定义 `DSH_HOME`，修改该目录下对应的 profile 文件。保存后重新运行 SDK 即可；切回 Tavily 时将 `searchProvider` 改回 `tavily` 并提供其密钥。
+`config` 会整体替换，因此须同时保留搜索与抓取的选择。若使用自定义 `DSH_HOME`，修改该目录下对应的 profile 文件。保存后重新运行 SDK 即可；切回 Tavily 时将 `searchProvider` 改为 `tavily` 并提供 `TAVILY_API_KEY`，单独使用 Jina 或 DeepSeek Fetch 时将 `fetchProvider` 改为 `jina` 或 `deepseek-fetch-api`。
 
-独立 Search API 不额外调用模型；上游 provider 保留短摘要 `snippet`，尚未保留长摘要 `summary`。当前源码的 preset 与 SDK 组合均默认选择 `deepseek-search-api`。
+独立 Search API 不额外调用模型；上游 provider 保留短摘要 `snippet`，尚未保留长摘要 `summary`。
 
 ### 3. 发起问答
 

@@ -55,6 +55,8 @@ materials 自动禁用原生 `web_fetch` 后，包内类型检查、编译和 46
 
 ## 发布状态
 
+2026-12-01 发布 `banso-dsh-core@0.1.0`、`banso-dsh-preset@0.2.0` 和 `banso-dsh@0.2.0`（`banso-dsh-base@0.1.2` 无改动，未重新发布）。发布前通过 workspace 类型检查、构建及模拟测试（core 74 项、banso 7 项、preset 1 项），并检查三个 pnpm tarball；发布后确认从 npm 安装 `banso-dsh-preset@0.2.0` 可在官方 Web 中正常使用。本次未在独立目录验证 `banso-dsh@0.2.0` 的 Python SDK 路径，也未覆盖全新机器。同期在 npm 将不再单独维护的历史包（`banso-dsh-materials`、`banso-dsh-prompt`、`banso-dsh-web-fetch-jina`、`banso-dsh-web-search-tavily`、`banso-dsh-web`、`banso-dsh-ui`、`banso-dsh-tool-web`）标记为 deprecated。
+
 2026-10-28 用户确认已发布并查询验证 `banso-dsh-preset@0.1.1`。该版本继承宿主 `web` 服务和 provider 配置，移除内部隔离服务及 Jina 自动注册；依赖 prompt `0.1.2`、materials `0.1.4`。发布前类型检查、构建及 56 项模拟测试通过；桌面端源码链接会话日志确认抓取使用 DeepSeek Fetch API。本次发布后的独立 npm 安装验证通过。
 
 2026-10-27 已发布 `banso-dsh-preset@0.1.0`、`banso-dsh-materials@0.1.4`、`banso-dsh-prompt@0.1.2` 和 `banso-dsh-web-fetch-jina@0.1.2`。用户从 npm 安装 preset 后确认官方 Web 可以正常使用；入口包自动获取上述业务依赖。本次未发布 SDK 入口及其他包，未覆盖全新机器、所有平台或完整功能。npm 安装步骤见[安装文档](install-npm.md#官方-web)。

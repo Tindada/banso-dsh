@@ -8,7 +8,7 @@
 
 ### 使用 Banso 网页研究助手
 
-1. 打开插件管理页，选择“添加插件”，输入 `banso-dsh-preset@0.1.3`。
+1. 打开插件管理页，选择“添加插件”，输入 `banso-dsh-preset@0.2.0`。
 2. 安装完成后，点击“立即启用”。
 3. 新建任务，选择 **Banso** 和模型，即可开始研究。
 
@@ -17,17 +17,15 @@ Banso 使用已有 DSH 环境中的模型、搜索和网页抓取服务，请先
 也可以通过命令行安装到 `web` profile，再启动 Web：
 
 ```sh
-dsh plugin --profile web add banso-dsh-preset@0.1.3
+dsh plugin --profile web add banso-dsh-preset@0.2.0
 dsh --profile web
 ```
 
 若 DSH 安装在当前项目中，将 `dsh` 替换为 `pnpm exec dsh`。安装和启动使用同一个 `DSH_HOME`。
 
-### 为已有 agent 添加资料管理能力
+### 关于旧版独立资料管理插件
 
-如果希望继续使用现有 agent，可在插件管理页安装并启用 `banso-dsh-materials@0.1.6`，然后新建任务。该包是旧版独立资料管理插件，不再更新；新的资料管理、上下文准入与提示词已合并至 [banso-dsh-core](packages/core/README.md)，由 Banso preset 和 SDK 入口包组合使用，暂不提供可单独启用的 bundle。
-
-**Banso preset 已包含 materials，无需再单独安装或启用 materials。**
+原独立包 `banso-dsh-materials` 已弃用并合并至 [banso-dsh-core](packages/core/README.md)，不再单独提供可启用于现有 agent 的独立 bundle。如需使用网页阅读、资料管理与上下文准入能力，请安装并使用 **Banso preset**。
 
 尚未安装 DSH，可按 [npm 安装文档](docs/install-npm.md#官方-web)准备环境并安装 Banso；Python 用户可查看其中的 [SDK 使用步骤](docs/install-npm.md#python-sdknpm-安装)。
 
