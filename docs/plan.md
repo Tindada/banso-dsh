@@ -6,23 +6,20 @@
 
 ## 当前能力
 
-2026-10-27，materials 从独立仓库提交 `0619a28` 迁回 `packages/materials/`，版本保留 `0.1.3`，包含来源引用规则和搜索包装作用域修复。Banso 使用 `workspace:*` 依赖；materials 继续作为独立 npm 包和 bundle 维护。
+开发基线为 DSH `0.2.2-rc.5`、Cordis `4.1.0`，对外兼容范围为 `>=0.2.2-rc.5 <0.3.0-0`。自建 Web/UI 已停止维护并从源码删除，Web 使用官方界面与 [Banso preset](../packages/preset/README.md)；SDK 入口保留。旧 profile 和会话文件不删除，也不自动迁移。下文保留历史验证与发布记录。项目使用 pnpm workspace，包含四个包：
 
-开发基线为 DSH `0.2.1-rc.2`、Cordis `4.0.5`，对外兼容范围为 `>=0.2.1-rc.2 <0.3.0-0`。自建 Web/UI 已停止维护并从源码删除，Web 改用官方界面与 [Banso preset](../packages/preset/README.md)；SDK 入口保留。旧 profile 和会话文件不删除，也不自动迁移。下文保留历史验证与发布记录。项目使用 pnpm workspace：
+- `core`（`banso-dsh-core`）汇集全部 TypeScript 插件与 provider，按 `exports` 子路径导出 `prompt`、`materials`、`admission`、`web-fetch-jina`、`web-fetch-fallback` 和 `web-search-tavily`，取代原先独立发布的 prompt、materials 和 provider 包。
+- `base` 提供 SDK 环境和默认 agent loop；`banso` 组合 core 插件，profile 只加载 `banso-dsh`。基础 patch 在 base 维护，构建时复制到 banso。
+- `preset` 向官方 Web 增加 `banso` preset，继承宿主 `web` 服务和 provider 选择；研究工具、materials 与上下文准入保留在 preset 作用域内。
+- SDK bundle 搜索默认使用 `deepseek-search-api`，保留 Tavily 作为可选 provider；网页抓取默认使用 `fallback`（DeepSeek Fetch 优先、Jina Reader 回退）。
 
-- `base` 提供 SDK 环境和默认 agent loop；`banso` 组合业务插件，profile 只加载 `banso-dsh`。基础 patch 在 base 维护，构建时复制到 banso。
-- SDK bundle 搜索默认使用官方 `deepseek-search-api`，保留 `web-search-tavily` 作为可选 provider；网页抓取默认使用 `web-fetch-jina` 接入 Jina Reader，可通过 `fetchProvider: deepseek-fetch-api` 切换到 DeepSeek Fetch。
-- Web 的 Banso preset 继承宿主 `web` 服务和 provider 选择，不再创建隔离服务或自动注册 Jina；研究工具与 materials 保留在 preset 作用域内。
-- `prompt` 提供研究规则和每轮固定的 UTC 参考时间。用户通过消息指定历史日期或研究范围。参考时间按 agent 保存在内存中，恢复后的下一轮重新生成，研究中途热重载不保证保留原时间。
-- `materials` 统一提供 `web_read({target, mode, focus?})`，每次显式选择 direct（正文）或 extract（按非空 focus 提取证据）。自动获取或复用正文，不再支持启动时的 readMode 或 BANSO_WEB_READ_MODE；evaluation 移除对应覆盖和 manifest 字段，旧实验不可直接续跑。
-- `materials` 包装原生 search 的短回执；read 使用扁平结果记录模式、可选正文、证据及错误。extract 默认沿用主模型，可独立配置；输入超预算报错，不分块。direct 不调用提取 LLM。Banso 关闭原生 fetch 工具，加载 DSH 工具超时策略。
-- `materials` 从工具日志保存正文、稳定 handle 和按 focus 追加的证据；提供 `materials_hide(handles)` 批量隐藏快照条目，保留底层材料，再次搜索命中同一 URL 或有效阅读结果会自动重新展示。全部隐藏时用空快照替换旧快照。提取失败保留正文与旧证据；extract 快照不展示全文，有证据后隐藏 snippet；direct 快照展示正文，有正文后隐藏 snippet，旧快照替换为占位。支持 JSONL 恢复和插件重载。
+插件行为：
 
-`stateVersion` 为 `2`，材料逐条记录 displayMode，同一 session 可切换或混合阅读方式。不支持旧 web_fetch 或无 mode 的 web_read 日志恢复；升级后使用新会话。首版没有刷新／过期、证据去重／合并、长文分块、上下文总量控制、长期资料库或引用语义校验。
+- `prompt` 提供研究规则和每轮固定的 UTC 参考时间。用户通过消息指定历史日期或研究范围。参考时间按 agent 保存在内存中，恢复后的下一轮重新生成。
+- `materials` 提供 `web_read({url, mode, focus?})`，每次显式选择 direct（正文）或 extract（按非空 focus 提取证据），按规范化 URL 缓存并复用正文；包装原生搜索并关闭原生 fetch 工具。search/read 共享每 turn 15 次的研究预算。状态版本为 `5`。
+- `admission` 为成功的搜索与阅读结果分配临时 handle，保留 1-step 活跃窗口；模型通过 `admit_materials(handles)` 将材料准入保留区，过期且未准入的结果在后续 step 被原地替换为清除占位。状态版本为 `1`。
 
-协议与行为详见 [网页工具与资料插件](../packages/materials/README.md) 和 [提示词插件](../packages/prompt/README.md)。
-
-materials 内置 search/read 共享预算，默认每 turn 15 次，按工具调用尝试计数；工具列表过滤和执行 guard 提供严格执行上限。预算与材料共用 projection 和快照，stateVersion 保持 2。
+未验证由 `0.1.x` 包创建的会话能否恢复，升级后使用新会话。尚未实现刷新／过期、证据去重／合并、长文分块、长期资料库或引用语义校验。协议与配置详见 [core 说明](../packages/core/README.md)。
 
 ## 验证范围
 

@@ -18,7 +18,7 @@ pnpm build
 
 构建编译功能插件，并由 banso 的构建脚本从 base 复制 `base.patch.yml`、生成第三方许可声明。基础配置只修改 `packages/base/cordis.patch.yml`；复制产物不手工维护。修改源码后重新构建，修改 patch 后重启；修改基础 patch 时还需重新构建入口包。
 
-各包通过 `engines.dsh` 声明兼容范围 `>=0.2.1-rc.2 <0.3.0-0`，DSH 运行时依赖和 peers 使用相同范围；根 CLI、开发依赖和当前锁文件仍固定在 `0.2.1-rc.2`。preset 使用宿主 DSH peers，完整 bundle 保留所组合插件的普通依赖。范围声明不代表 rc.3 等其他版本已经验证。
+各包通过 `engines.dsh` 声明兼容范围 `>=0.2.2-rc.5 <0.3.0-0`，DSH 运行时依赖和 peers 使用相同范围；根 CLI、开发依赖和当前锁文件固定在 `0.2.2-rc.5`。preset 使用宿主 DSH peers，完整 bundle 保留所组合插件的普通依赖。范围声明不代表其他版本已经验证。
 
 调试 SDK 组合时，用源码链接创建 profile。将示例中的绝对路径替换为本仓库路径；安装、配置检查和 SDK 启动应使用同一个 `DSH_HOME`：
 
@@ -51,7 +51,7 @@ pnpm run dsh --profile web --dump-config
 
 ### 包结构与 Core 插件集成
 
-全部 TypeScript 插件与 provider 代码统一在 `packages/core/`（`banso-dsh-core`），通过 `exports` 子路径分别导出 `prompt`、`materials`、`admission`、`admission-handles`、`web-fetch-jina`、`web-fetch-fallback` 和 `web-search-tavily`；说明见 [core README](../packages/core/README.md)。入口包 `packages/banso`（独立 SDK）和 `packages/preset`（官方 DSH Web）通过 `workspace:*` 依赖 `banso-dsh-core` 并在各自的 `cordis.patch.yml` 中组合所需子路径插件。本地测评对照 bundle 位于 `evaluation/bundles/web-baseline/`（`private: true`）。
+全部 TypeScript 插件与 provider 代码统一在 `packages/core/`（`banso-dsh-core`），通过 `exports` 子路径分别导出 `prompt`、`materials`、`admission`、`web-fetch-jina`、`web-fetch-fallback` 和 `web-search-tavily`；说明见 [core README](../packages/core/README.md)。入口包 `packages/banso`（独立 SDK）和 `packages/preset`（官方 DSH Web）通过 `workspace:*` 依赖 `banso-dsh-core` 并在各自的 `cordis.patch.yml` 中组合所需子路径插件。本地测评对照 bundle 位于 `evaluation/bundles/web-baseline/`（`private: true`）。
 
 ### 提示词与参考时间
 
@@ -71,7 +71,7 @@ pnpm run dsh --profile web --dump-config
 
 | 范围 | 命令 | 主要覆盖 |
 | --- | --- | --- |
-| Core | `pnpm --filter banso-dsh-core test` | prompt、materials（阅读、预算、缓存与搜索作用域）、context-admission 与 handles 两区准入、Jina 与 Fallback provider |
+| Core | `pnpm --filter banso-dsh-core test` | prompt、materials（阅读、预算、缓存与搜索作用域）、两区上下文准入、Jina 与 Fallback provider |
 | Preset | `pnpm --filter banso-dsh-preset test` | 打包、官方配置合成、研究与两区准入流程、工具列表及其他 preset 共存 |
 | Banso 组合 | `pnpm --filter banso-dsh test` | 真实插件、默认 loop、JSONL 恢复、并发读取、正文复用、两种阅读模式、参考时间及 Jina / Fallback 对接本地 HTTP 服务 |
 | Python 测评 | 在 `evaluation/` 执行 `uv run pytest` | 模拟 SDK、批量续跑和离线评分；准备步骤见 [测评文档](../evaluation/README.md) |

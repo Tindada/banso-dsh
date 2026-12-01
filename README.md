@@ -25,7 +25,7 @@ dsh --profile web
 
 ### 为已有 agent 添加资料管理能力
 
-如果希望继续使用现有 agent，可在插件管理页安装并启用已发布的 `banso-dsh-materials@0.1.6`，然后新建任务。当前 `dev` 分支已将资料管理、上下文准入与提示词统一合并至 [banso-dsh-core](packages/core/README.md)，不再单独维护 `packages/materials/` 源码包。
+如果希望继续使用现有 agent，可在插件管理页安装并启用 `banso-dsh-materials@0.1.6`，然后新建任务。该包是旧版独立资料管理插件，不再更新；新的资料管理、上下文准入与提示词已合并至 [banso-dsh-core](packages/core/README.md)，由 Banso preset 和 SDK 入口包组合使用，暂不提供可单独启用的 bundle。
 
 **Banso preset 已包含 materials，无需再单独安装或启用 materials。**
 

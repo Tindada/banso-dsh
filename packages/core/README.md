@@ -1,6 +1,8 @@
 # banso-dsh-core
 
-Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `exports` 子路径分别导出，不包含 `dsh.bundle` 入口声明；由 [banso-dsh-preset](../preset/README.md)（官方 DSH Web）或 [banso-dsh](../banso/README.md)（独立 SDK）组合加载。
+Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `exports` 子路径分别导出，不包含 `dsh.bundle` 入口声明；由 [banso-dsh-preset](https://github.com/Tindada/banso-dsh/blob/main/packages/preset/README.md)（官方 DSH Web）或 [banso-dsh](https://github.com/Tindada/banso-dsh/blob/main/packages/banso/README.md)（独立 SDK）组合加载。
+
+本包合并取代 `banso-dsh-prompt`、`banso-dsh-materials`、`banso-dsh-web-fetch-jina`、`banso-dsh-web-fetch-fallback` 和 `banso-dsh-web-search-tavily`。materials 状态版本为 `5`，未验证由旧版本包创建的会话能否恢复，升级后请新建任务。
 
 | 子路径导出 | 职责 |
 | --- | --- |
