@@ -1,6 +1,6 @@
 {
   "name": "banso-dsh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Banso research bundle for DeepSeek Harness",
   "scripts": {
     "build": "node scripts/copy-base-patch.mjs",

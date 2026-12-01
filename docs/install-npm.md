@@ -6,7 +6,7 @@
 
 ```sh
 pnpm add @deepseek-ai/dsh@0.2.2-rc.5
-pnpm exec dsh plugin --profile web add banso-dsh-preset@0.2.0
+pnpm exec dsh plugin --profile web add banso-dsh-preset@0.2.1
 ```
 
 在该目录创建 `.env`（也可复制已有配置）：
@@ -47,7 +47,7 @@ pnpm approve-builds
 构建完成后安装 Banso：
 
 ```bash
-pnpm exec dsh plugin --profile banso-dsh add banso-dsh@0.2.0
+pnpm exec dsh plugin --profile banso-dsh add banso-dsh@0.2.1
 ```
 
 只需安装入口包，其他 Banso 插件自动安装。profile 是独立的依赖目录，还需在其中批准 `koffi` 构建：
@@ -78,7 +78,7 @@ Jina 密钥可选。不要分享或提交 `.env`，也不要在其中填写 `DSH
 
 #### 搜索与抓取 provider 配置
 
-`banso-dsh@0.2.0` 默认使用 DeepSeek Search API（`deepseek-search-api`）和复合降级抓取（`fallback`，DeepSeek Fetch 优先、Jina Reader 回退），复用 `DEEPSEEK_API_KEY`，无需填写 `TAVILY_API_KEY`。
+`banso-dsh@0.2.1` 默认使用 DeepSeek Search API（`deepseek-search-api`）和复合降级抓取（`fallback`，DeepSeek Fetch 优先、Jina Reader 回退），复用 `DEEPSEEK_API_KEY`，无需填写 `TAVILY_API_KEY`。
 
 如需覆盖默认 provider，编辑 `~/.dsh/profiles/banso-dsh/cordis.patch.yml`，将初始的 `[]` 替换为以下内容；若已有配置，合并到现有列表中：
 

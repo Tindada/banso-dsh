@@ -8,7 +8,7 @@
 
 ### 使用 Banso 网页研究助手
 
-1. 打开插件管理页，选择“添加插件”，输入 `banso-dsh-preset@0.2.0`。
+1. 打开插件管理页，选择“添加插件”，输入 `banso-dsh-preset@0.2.1`。
 2. 安装完成后，点击“立即启用”。
 3. 新建任务，选择 **Banso** 和模型，即可开始研究。
 
@@ -17,7 +17,7 @@ Banso 使用已有 DSH 环境中的模型、搜索和网页抓取服务，请先
 也可以通过命令行安装到 `web` profile，再启动 Web：
 
 ```sh
-dsh plugin --profile web add banso-dsh-preset@0.2.0
+dsh plugin --profile web add banso-dsh-preset@0.2.1
 dsh --profile web
 ```
 

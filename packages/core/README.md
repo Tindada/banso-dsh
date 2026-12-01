@@ -38,7 +38,7 @@ Banso DSH 核心插件与 provider 代码包，通过 `package.json` 的 `export
 
 - 常驻注册 `admit_materials({ handles })` 工具，其回执原样保留，仅在 `meta` 中记录 `{ admitted, ignored }`。
 - 对成功且存在可用条目的 `web_search` / `web_read` 结果包裹 `<temporary_result>` 并分配会话内单调递增的临时 handle（`S1, S2, ...`）；报错结果（`isError: true`）、空搜索或抓页失败（`meta.error`）保持原样，不包裹也不替换。
-- 保持 1-step 活跃窗口：同 turn 内保留紧邻上一步（`step - 1`），跨 turn 时将上一 turn 尾步延续至新 turn 的第 1 步（模型可在看到新追问后再决定是否准入，无需在答完前多跑一步纯 `admit_materials`）；在 `agent/pre-step` 中对其余过期步骤的每条受管 `tool/result` 通过单节点 `surfaceOp: replace` 批量原子替换：命中准入 handle 的条目替换为 `<retained_materials>`（剥离临时 handle 与旧预算尾注），未命中的替换为 `[Cleared: temporary result was not retained.]`。
+- 维护容量为 1 的活跃临时槽（`active`）与待折叠出队队列（`outgoing`）：单步内产出的受管研究结果合并进入 `active`，无论后续经过多少轮纯对话均保持可见且不触发折叠；直到调用 `admit_materials` 或后续步骤产出新的有效 `web_search` / `web_read` 结果时，旧 `active` 才出队进入 `outgoing`（同一步内多次 `admit_materials` 先各自与目标可选 handle 取交集，再合并取并集）。在随后的 `agent/pre-step` 中对 `outgoing` 里的每条受管 `tool/result` 通过单节点 `surfaceOp: replace` 批量原子替换：命中准入 handle 的条目替换为 `<retained_materials>`（剥离临时 handle 与旧预算尾注），未命中的替换为 `[Cleared: temporary result was not retained.]`。
 - 配置项：`maxDirectChars`（默认 `100_000`），控制 direct 模式准入正文的字符上限。
 
 ## Web Providers

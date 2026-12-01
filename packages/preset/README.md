@@ -22,7 +22,7 @@ pnpm dev
 在已有 DSH 环境中执行：
 
 ```sh
-dsh plugin --profile web add banso-dsh-preset@0.2.0
+dsh plugin --profile web add banso-dsh-preset@0.2.1
 dsh --profile web
 ```
 
